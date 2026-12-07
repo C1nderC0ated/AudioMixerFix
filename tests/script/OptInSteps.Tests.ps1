@@ -26,14 +26,17 @@ Disable-Enhancements
 $v = (Get-ItemProperty "$root\ep\FxProperties" -ErrorAction SilentlyContinue).$SysFxValue
 Assert ((Count-Reports '`[FAIL`]*backup of the endpoint key FAILED*') -eq 1) 'the failed backup is a FAIL'
 Assert ($null -eq $v) 'and the endpoint was left unchanged'
+Assert ((Count-Reports '*Reboot (or restart the Windows Audio service*') -eq 0) '... with no reboot asked for: nothing was changed'
 Reset-Log; $global:ExportFails = $false
 Disable-Enhancements
 $v = (Get-ItemProperty "$root\ep\FxProperties" -ErrorAction SilentlyContinue).$SysFxValue
 Assert ($v -eq 1 -and (Count-Reports '`[OK`]*backup of endpoint key saved*') -eq 1) 'with a good backup it is changed, and the [OK] is true'
+Assert ((Count-Reports '*Reboot (or restart the Windows Audio service*') -eq 1) 'the run that changed a value says a reboot is needed'
 Assert ($null -eq (Get-ItemProperty "$root\ep\Properties" -ErrorAction SilentlyContinue).$SysFxValue) 'the switch went into FxProperties, where Windows keeps it - nothing was written under Properties'
 Reset-Log
 Disable-Enhancements
 Assert ((Count-Reports '`[OK`]*enhancements already OFF*') -eq 1) 'a second run finds it already off (it never did, reading the wrong key)'
+Assert ((Count-Reports '*Reboot (or restart the Windows Audio service*') -eq 0) '... and asks for no reboot (the line used to end every run of the switch, changed or not)'
 Write-Host '  -- an output with no effects at all, and the preview without admin rights --'
 Remove-Item -LiteralPath "$root\ep\FxProperties" -Recurse -Force
 Reset-Log
@@ -62,6 +65,13 @@ Assert ((Count-Reports '`[INFO`] WOULD set enhancements ON for: Speakers (fake)'
 Reset-Log; $global:ExportFails = $true
 Enable-Enhancements
 Assert ((Count-Reports '`[FAIL`]*backup of the endpoint key FAILED*') -eq 1 -and (Get-ItemProperty "$root\ep\FxProperties").$SysFxValue -eq 1) 'a failed backup stops it too'
+# the value itself cannot be written (the stub stands in for a key that refuses it)
+Reset-Log; $global:ExportFails = $false
+function Set-ItemProperty { throw 'stub: Requested registry access is not allowed.' }
+Enable-Enhancements
+Remove-Item function:\Set-ItemProperty
+Assert ((Count-Reports '`[FAIL`]*value write failed*') -eq 1 -and (Count-Reports '`[WARN`]*') -eq 0 -and (Get-ItemProperty "$root\ep\FxProperties").$SysFxValue -eq 1) 'a write that fails is a [FAIL] - the value is the one thing the switch is for (it was a [WARN], and the run ended with exit code 0)'
+Assert ((Count-Reports '*Reboot (or restart the Windows Audio service*') -eq 0) '... and no reboot is asked for'
 Reset-Log; $global:ExportFails = $false
 Enable-Enhancements
 Assert ((Get-ItemProperty "$root\ep\FxProperties").$SysFxValue -eq 0 -and (Count-Reports '`[OK`]*enhancements set ON (backup of endpoint key saved)*') -eq 1) 'with a good backup the switch is set back to 0, and the run says so'

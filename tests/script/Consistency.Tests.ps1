@@ -67,10 +67,31 @@ Assert ($help.Contains('%LOCALAPPDATA%\' + $fallback)) 'the help block names it'
 Assert ($readme.Contains('%LOCALAPPDATA%\' + $fallback)) 'the README names it'
 
 Write-Host '  -- file paths are literal ([ and ] are wildcards to -Path) --'
-Assert (([regex]::Matches($code, 'Test-Path -LiteralPath \$bk\b')).Count -eq 3) 'the three backup checks use Test-Path -LiteralPath'
-Assert (([regex]::Matches($code, 'Get-Item -LiteralPath \$bk\b')).Count -eq 3) '... and Get-Item -LiteralPath'
+Assert (([regex]::Matches($code, 'Test-Path -LiteralPath \$bk\b')).Count -eq 4) 'the four backup checks use Test-Path -LiteralPath'
+Assert (([regex]::Matches($code, 'Get-Item -LiteralPath \$bk\b')).Count -eq 4) '... and Get-Item -LiteralPath'
 $plain = @([regex]::Matches($code, '(Test-Path|Get-Item|Get-ChildItem)\s+(-Path\s+)?\$(bk|ini|dll|dirs|_)(?![.\w])') | ForEach-Object { $_.Value })
 Assert ($plain.Count -eq 0) ('no file path is read as a wildcard ({0})' -f ($plain -join '; '))
+
+Write-Host '  -- a batch file that starts PowerShell clears PSModulePath first --'
+# Started from a PowerShell 7 window, cmd hands 7's module folders on to the Windows
+# PowerShell a batch file starts (Launcher and CheckStore run that case). This is the list:
+# every batch file in the kit with a PowerShell line has the clearing line above it.
+$batches = @(Get-ChildItem -LiteralPath $Kit -Recurse -File | Where-Object { $_.Extension -in '.cmd', '.bat' -and $_.FullName -notlike '*\backups\*' })
+$starters = 0
+foreach ($b in $batches) {
+    $name = $b.FullName.Substring($Kit.Length + 1)
+    $src = if ($script:AmfVars.ContainsKey($name)) { Get-KitFile $name } else { $b.FullName }
+    $lines = @([IO.File]::ReadAllText($src) -split "`r`n")
+    $first = -1; $clear = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($first -lt 0 -and $lines[$i] -match '^\s*powershell(\.exe)?\s') { $first = $i }
+        if ($clear -lt 0 -and $lines[$i] -ceq 'set "PSModulePath="') { $clear = $i }
+    }
+    if ($first -lt 0) { continue }
+    $starters++
+    Assert ($clear -ge 0 -and $clear -lt $first) ('{0}: clears it before its first PowerShell line' -f $name)
+}
+Assert ($batches.Count -ge 3 -and $starters -eq 2) ('looked at {0} batch files; {1} of them start PowerShell' -f $batches.Count, $starters)
 
 Write-Host '  -- numbers in VOLUME-BOOSTER.md, recounted from the source --'
 $csCode = [regex]::Replace($cs, '//[^\r\n]*', '')
@@ -110,6 +131,21 @@ $claims = @(
     ('0-{0}' -f [math]::Floor([int]::MaxValue / 1000))
 )
 foreach ($c in $claims) { Assert ($vbdoc.Contains($c)) ('the doc says "{0}"' -f $c) }
+# the slider's zones: what they are worked out from
+$inv = [Globalization.CultureInfo]::InvariantCulture
+$knee = Num 'public const float Knee = ([0-9.]+)f;'
+$secs = Num 'public const int Seconds = (\d+);'
+$some = Num 'SomeShare = ([0-9.]+),'
+$much = Num 'MuchShare = ([0-9.]+);'
+$per  = Num 'public const int PerDoubling = (\d+);'
+$zoneClaims = @(
+    ('peaks above {0}% full scale' -f [math]::Round($knee * 100)),
+    ('over the last {0} seconds' -f $secs),
+    ('begins where that is {0}% of the sound' -f ($some * 100).ToString($inv)),
+    ('the red one where it is {0}%' -f ($much * 100).ToString($inv)),
+    ('classes about {0}% wide' -f [math]::Round(100 / $per))
+)
+foreach ($c in $zoneClaims) { Assert ($vbdoc.Contains($c)) ('the doc says "{0}"' -f $c) }
 
 Write-Host '  -- the bytes of every shipped file --'
 # cmd needs CRLF to find a label, Windows PowerShell 5.1 reads a BOM-less .ps1 as ANSI, and

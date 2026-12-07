@@ -34,6 +34,16 @@ rem For that comparison the carets of the path are doubled only when it also hol
 rem exclamation mark: cmd takes carets out of a quoted operand only then. Doubled in every
 rem case, a folder such as "a^b%%X%%c" was refused although nothing in it would expand.
 
+rem Started from a PowerShell 7 window, cmd inherits 7's module folders in PSModulePath and
+rem hands them on, so the Windows PowerShell this file starts can find 7's copies of the
+rem built-in modules first - copies it cannot load - and its cmdlets then fail. Microsoft
+rem documents that and the remedy, which is to clear the variable in cmd (about_PSModulePath,
+rem "Starting Windows PowerShell from PowerShell 7"). Windows PowerShell then builds its own
+rem default list. Cleared for this file only (setlocal above). This comes from that page
+rem and was tried with a stand-in - a module folder Windows PowerShell cannot load, put
+rem first in the variable: the PC this was written on has no PowerShell 7.
+set "PSModulePath="
+
 rem Double-clicked inside a ZIP archive, Explorer extracts this one file to a temporary
 rem folder and runs it there - without the script. That used to go through the
 rem administrator prompt and end with PowerShell's own error text and "Review the [FAIL]

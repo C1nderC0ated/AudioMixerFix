@@ -12,6 +12,9 @@ rem label, so an editor that rewrites the endings to LF breaks every goto below.
 rem
 rem Builds to a .new temp and only then replaces the real exe: a failed rebuild must
 rem leave the working binary you already had, and must not report success.
+rem
+rem The paths in the messages are in quotes. Without them a folder name with an ampersand
+rem cut the line there and ran the rest of the path as a command.
 
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -35,7 +38,7 @@ if not exist "%NEW%" goto :missing
 
 move /y "%NEW%" "%OUT%" >nul
 if errorlevel 1 goto :locked
-echo [OK]   Built: %OUT%
+echo [OK]   Built: "%OUT%"
 pause
 exit /b 0
 
@@ -48,13 +51,13 @@ exit /b %RC%
 
 :missing
 echo [FAIL] csc reported success but produced no exe at:
-echo        %NEW%
+echo        "%NEW%"
 pause
 exit /b 1
 
 :locked
 echo [FAIL] Built OK but could not replace the exe - it is probably still running.
 echo        Close AppVolumeBooster and run this again. New build kept at:
-echo        %NEW%
+echo        "%NEW%"
 pause
 exit /b 1

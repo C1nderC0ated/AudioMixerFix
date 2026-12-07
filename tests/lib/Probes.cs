@@ -30,7 +30,12 @@ namespace AppVolumeBoosterNs
     //                                      source: "target=" the .NET Framework version it
     //                                      declares, or "(none)", and "longPaths=" accepted or
     //                                      refused - one behaviour that follows from it
-    //   shot  <out.png> [idle|boosting|waiting|empty|tray|tray-on|options]
+    //   shot  <out.png> [idle|boosting|waiting|empty|tray|tray-on|options
+    //                    |guide-clean|guide-upto|guide-some|guide-much|guide-full|tray-guide]
+    //                                      (guide-...: boosting, with the slider's zones as the
+    //                                      app's own sound would set them - from a made-up
+    //                                      view, in the five states the line under the slider
+    //                                      has; tray-guide: the tray panel with them)
     //                                      (tray, tray-on: the panel a right-click on the tray
     //                                      icon opens, with made-up text; options: the gear's
     //                                      window). The picture is the inside of the window,
@@ -57,6 +62,26 @@ namespace AppVolumeBoosterNs
                 if (p == pid) r.Add(new object[] { sc, (ISimpleAudioVolume)sc });
             }
             return r;
+        }
+
+        // A view whose two zones begin at about those boosts, for pictures of the window; 0 and
+        // 0 for a view with no zone at all. Not exact: a size is put into the class it falls in.
+        static LevelView ViewFor(int clean, int rough)
+        {
+            LevelView v = new LevelView();
+            long total = 1000000;
+            long some = (long)(total * LevelView.SomeShare), much = (long)(total * LevelView.MuchShare);
+            if (clean > 0) v.Counts[ClassAt(clean)] += some;
+            if (rough > 0) v.Counts[ClassAt(rough)] += much - (clean > 0 ? some : 0);
+            long used = 0;
+            foreach (long c in v.Counts) used += c;
+            v.Quiet = total - used;
+            return v;
+        }
+        static int ClassAt(int percent)
+        {
+            int k = LevelTally.ClassOf((float)(Native.Knee * BoostEngine.DUCK * 100.0 / percent * 1.03));
+            return k < 0 ? 0 : (k >= LevelTally.Classes ? LevelTally.Classes - 1 : k);
         }
 
         static string Fmt(ISimpleAudioVolume v)
@@ -172,14 +197,26 @@ namespace AppVolumeBoosterNs
                     if (list.Items.Count > 0) list.SetItemChecked(0, true);
                     // the status says what the real (empty) list said at Load: the made-up rows get the ready line
                     if (look == "idle") typeof(MainForm).GetMethod("SayReady", np).Invoke(f, null);
-                    if (look == "boosting" || look == "waiting")
+                    bool guide = look.StartsWith("guide-");
+                    if (look == "boosting" || look == "waiting" || guide)
                     {
                         System.Windows.Forms.Button start = (System.Windows.Forms.Button)typeof(MainForm).GetField("startBtn", np).GetValue(f);
                         start.Text = "Stop boost";
                         typeof(MainForm).GetMethod("StyleActionButton", np).Invoke(f, new object[] { true });
                         typeof(MainForm).GetMethod("SetBusy", np).Invoke(f, new object[] { true });
                         string title = list.Items.Count > 0 ? ((AppEntry)list.Items[0]).Title : "the app";
-                        if (look == "boosting")
+                        if (guide)
+                        {
+                            // the window's own timer would put back what it knows (nothing: no boost runs)
+                            ((System.Windows.Forms.Timer)typeof(MainForm).GetField("uiTimer", np).GetValue(f)).Stop();
+                            DarkSlider sl = (DarkSlider)typeof(MainForm).GetField("slider", np).GetValue(f);
+                            LevelView view = look == "guide-clean" ? ViewFor(0, 0) : (look == "guide-full" ? ViewFor(90, 96) : ViewFor(230, 400));
+                            sl.Value = look == "guide-some" ? 300 : (look == "guide-much" ? 450 : 150);
+                            f.ShowLevels(view);
+                            typeof(MainForm).GetMethod("Say", np).Invoke(f, new object[] { Theme.AccentLight, "Boosting " + title + " at " + sl.Value + "%",
+                                "In the Windows Volume Mixer the app's own slider sits at 4% meanwhile - that is how it works. Delay about 60 ms, dropouts: 0." });
+                        }
+                        else if (look == "boosting")
                             typeof(MainForm).GetMethod("Say", np).Invoke(f, new object[] { Theme.AccentLight, "Boosting " + title + " at 150%",
                                 "In the Windows Volume Mixer the app's own slider sits at 4% meanwhile - that is how it works. Delay about 60 ms, dropouts: 0." });
                         else
@@ -199,12 +236,17 @@ namespace AppVolumeBoosterNs
                     for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(10); }
                     pic = o;
                 }
-                if (look == "tray" || look == "tray-on")
+                if (look == "tray" || look == "tray-on" || look == "tray-guide")
                 {
                     TrayPopup pop = new TrayPopup(f);
                     pop.Location = new System.Drawing.Point(-4000, -4000);
                     pop.Show();
                     if (look == "tray") pop.Sync(false, false, Theme.Dim, "Not boosting", "Start boosts Thorium - boosted last time.", true, 150);
+                    else if (look == "tray-guide")
+                    {
+                        pop.Sync(true, false, Theme.AccentLight, "Boosting Thorium at 300%", "The loudest moments are being rounded off - clean up to about 230%.", true, 300);
+                        pop.Slider.SetZones(230, 400);
+                    }
                     else pop.Sync(true, false, Theme.AccentLight, "Boosting Thorium at 150%", "The slider changes the boost at once.", true, 150);
                     for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(10); }
                     pic = pop;

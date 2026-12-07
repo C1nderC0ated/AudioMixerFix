@@ -14,7 +14,7 @@ $ascii = New-Object Text.ASCIIEncoding
 $nowhere = 'Software\AudioMixerFixTest\NoSuchStore'
 Assert (-not (Test-Path -LiteralPath ('Registry::HKEY_CURRENT_USER\' + $nowhere))) 'the stand-in store key does not exist'
 
-function Invoke-CheckStore([string]$folder) {
+function Invoke-CheckStore([string]$folder, [hashtable]$variables = $null) {
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
     $t = $src
     foreach ($p in $paths) { $t = $t.Replace("'Registry::HKEY_CURRENT_USER\$p'", "'Registry::HKEY_CURRENT_USER\$nowhere'") }
@@ -23,6 +23,7 @@ function Invoke-CheckStore([string]$folder) {
     if ($t.Contains('PropertyStore') -or -not $t.Contains('[PAUSE-REACHED]')) { throw 'stub substitution did not apply' }
     $bat = Join-Path $folder 'Check-Store.bat'
     [IO.File]::WriteAllText($bat, $t, $ascii)
+    if ($variables) { return (Invoke-Child $env:ComSpec ('/d /c ' + (Q $bat)) $variables) }
     $o = & $env:ComSpec /d /c (Q $bat) 2>&1 | Out-String
     [pscustomobject]@{ Code = $LASTEXITCODE; Out = $o }
 }
@@ -42,5 +43,15 @@ Set-Content -LiteralPath (Join-Path $kit 'Fix-AudioMixer.cmd') -Value 'rem stand
 $r = Invoke-CheckStore $kit
 Assert (($r.Code -eq 0) -and ($r.Out -match 'VERDICT: nothing saved yet')) 'runs the same'
 Assert ($r.Out -notmatch 'from the page this file came from') 'no download hint when Fix-AudioMixer.cmd is next to it'
+
+Write-Host '  -- started from a PowerShell 7 window (a stand-in for its module folders) --'
+# cmd hands 7's module folders on, the file's PowerShell line could load none of its
+# cmdlets, and the window showed a hundred lines of errors and no verdict - with exit code 0.
+$standIn = Get-StandInEnv (Join-Path $scratch 'ps7')
+$r = Invoke-Child $env:ComSpec '/d /c powershell -NoProfile -Command "Write-Host reached"' $standIn
+Assert ($r.Code -ne 0 -and $r.Out -match 'CouldNotAutoloadMatchingModule' -and $r.Out -notmatch '(?m)^reached') 'the stand-in does what 7''s folders do: a plain PowerShell line below it cannot use Write-Host'
+$r = Invoke-CheckStore (Join-Path $scratch 'below7') $standIn
+Assert ($r.Code -eq 0 -and $r.Out -match '(?m)^\s*VERDICT: nothing saved yet' -and $r.Out -match '(?m)^\[PAUSE-REACHED\]') 'Check-Store.bat gives its verdict all the same'
+Assert ($r.Out -notmatch 'CouldNotAutoloadMatchingModule|CommandNotFound') '... with no error from a cmdlet that could not be loaded'
 
 Complete-Test

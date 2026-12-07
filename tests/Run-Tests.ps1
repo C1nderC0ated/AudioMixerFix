@@ -2,7 +2,7 @@
 Runs the kit's tests. Windows PowerShell 5.1, nothing to install. From the kit folder:
 
   powershell -NoProfile -ExecutionPolicy Bypass -File tests\Run-Tests.ps1
-      the fast suites - script, launcher and build. About three minutes; nothing on the
+      the fast suites - script, launcher and build. About four minutes; nothing on the
       machine is changed (see tests\README.md for exactly what they touch).
 
   powershell -NoProfile -ExecutionPolicy Bypass -File tests\Run-Tests.ps1 -Audio

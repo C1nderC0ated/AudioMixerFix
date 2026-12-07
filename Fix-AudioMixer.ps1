@@ -19,7 +19,7 @@ canonical: HKCU\Software\Microsoft\Internet Explorer\LowRegistry\Audio\PolicyCon
 variant: HKCU\Software\Microsoft\Multimedia\Audio\PolicyConfig\PropertyStore
 (The claim circulating online about the "%LocalAppData%\Microsoft\Windows\Audio\AppVolume" folder could not be confirmed by any official source, so the script ignores it.)
 
-You can run this script multiple times without issue. It creates backups of any changes it makes, storing them in a "backups" folder next to the script itself - or, when that folder cannot be written, in %LOCALAPPDATA%\AudioMixerFix\backups (the run says so).
+You can run this script multiple times without issue. It backs up what it edits or removes - the saved volumes, BleachBit's settings, shortcuts, endpoint keys - in a "backups" folder next to the script itself - or, when that folder cannot be written, in %LOCALAPPDATA%\AudioMixerFix\backups (the run says so). Three things have no backup file: a service's start mode and the Bluetooth value (the run prints what each was before it changes it), and the store's security label (the Low label is the one Windows itself uses; there is nothing to put back).
 The script is compatible with different regional settings, as it only uses SIDs, service names, and registry values, and never processes localized command output.
 
 USAGE (run in an elevated PowerShell window, or double-click Fix-AudioMixer.cmd):
@@ -53,6 +53,38 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ---- Windows PowerShell started below PowerShell 7 ---------------------------
+# A cmd window opened from PowerShell 7 hands 7's module folders on in PSModulePath, ahead
+# of Windows PowerShell's own, and Windows PowerShell can then find 7's copies of its
+# built-in modules first - copies it cannot load. Every cmdlet of such a module fails ("...
+# was found in the module 'Microsoft.PowerShell.Management', but the module could not be
+# loaded"), and this script used to end in that raw error at its first Join-Path (measured
+# with a stand-in: a module folder Windows PowerShell cannot load, put first; PowerShell 7
+# itself was not on the PC this was written on). Fix-AudioMixer.cmd clears the variable
+# before it starts the script. Started by hand in such a window, the script puts its own
+# modules folder first itself - for this process only, and only when a folder ahead of it
+# holds one of those modules. A normal start changes nothing: its own folder comes first
+# among those that hold them (a 32-bit PowerShell finds it in the list under the name
+# system32 - not knowing that name, this block reordered the path on every 32-bit start).
+# In here, and up to the call below, nothing but .NET may be used: no cmdlet works yet.
+function Set-OwnModulesFirst {
+    if ($PSVersionTable.PSEdition -eq 'Core' -or -not $env:PSModulePath) { return }
+    try {
+        $ownModules = [IO.Path]::Combine($PSHOME, 'Modules')
+        $ownAlias = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\Modules')
+        foreach ($dir in $env:PSModulePath.Split(';')) {
+            if (-not $dir) { continue }
+            $plain = $dir.TrimEnd('\')
+            if ([string]::Equals($plain, $ownModules, [StringComparison]::OrdinalIgnoreCase) -or [string]::Equals($plain, $ownAlias, [StringComparison]::OrdinalIgnoreCase)) { break }
+            if ([IO.Directory]::Exists([IO.Path]::Combine($dir, 'Microsoft.PowerShell.Management')) -or [IO.Directory]::Exists([IO.Path]::Combine($dir, 'Microsoft.PowerShell.Utility'))) {
+                $env:PSModulePath = $ownModules + ';' + $env:PSModulePath
+                break
+            }
+        }
+    } catch { }   # a module path that cannot be read is left as it is
+}
+Set-OwnModulesFirst
 
 # ---- a 32-bit PowerShell -----------------------------------------------------
 # A 32-bit program (some file managers and launchers) starts the 32-bit PowerShell, and
@@ -118,6 +150,7 @@ $SysFxValue   = '{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5'   # PKEY_AudioEndpoin
 $FxSlotFmtid  = 'd04e05a6-594b-4fb6-a80d-01af5eed7d1d'       # PKEY_FX_* effect-chain slots
 $ScriptDir    = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $BackupDir    = Join-Path $ScriptDir 'backups'
+$CompileRoot  = Join-Path $env:SystemRoot 'Temp'              # where Add-KitType makes a folder of its own when the temp folder cannot be used
 $Elevated     = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # ---- whose profile is this? ------------------------------------------------
@@ -149,9 +182,13 @@ function Test-WrongProfile {
     $script:WrongProfileCache
 }
 
-function Test-PerUserAllowed([string]$what) {
+# $how says what to do instead. For the three steps of the default fix that is an ordinary
+# window: they need no admin rights. -RebuildStore passes its own sentence. It used to get
+# the same one, and the ordinary window then answered "Requires admin" - a circle with no
+# way out, because a standard account cannot be itself and an administrator at once.
+function Test-PerUserAllowed([string]$what, [string]$how = 'Run Fix-AudioMixer.ps1 again from an ordinary PowerShell window as yourself - this step needs no admin rights.') {
     if (-not (Test-WrongProfile)) { return $true }
-    Report FAIL ("Skipped {0}: this window runs as {1}, but the desktop belongs to a different account, so the change would land on the wrong profile. Run Fix-AudioMixer.ps1 again from an ordinary PowerShell window as yourself - this step needs no admin rights." -f $what, $MyIdentity.Name)
+    Report FAIL ("Skipped {0}: this window runs as {1}, but the desktop belongs to a different account, so the change would land on the wrong profile. {2}" -f $what, $MyIdentity.Name, $how)
     return $false
 }
 
@@ -202,6 +239,38 @@ function Backup-Shortcut([System.IO.FileInfo]$lnk) {
     $dst
 }
 
+# ---- Add-Type, in a temp folder the C# compiler can use ---------------------
+# Add-Type builds its type with the C# compiler, and the compiler works in the temp folder.
+# When that folder's path holds a character outside the system's ANSI code page - a user
+# name in another alphabet; measured with a Cyrillic folder on code page 1252 - the build
+# fails with "The filename, directory name, or volume label syntax is incorrect". On such a
+# PC the Low label could be neither read nor applied: -Status and the store step both ended
+# in a [FAIL]. For such a path the build gets a folder of its own under $CompileRoot, for
+# this process only, and the folder is removed afterwards. Not %SystemRoot%\Temp itself: an
+# account that is not an administrator may create files there but not list them, and the
+# compiler has to (pitfall 88 of the windows-shell catalog measured that with a restricted
+# token; with this script only an elevated window was tried, not a standard account).
+function Add-KitType([string]$Source) {
+    $temp = [IO.Path]::GetTempPath()
+    $ansi = [Text.Encoding]::Default
+    $own = $null; $oldTmp = $env:TMP; $oldTemp = $env:TEMP
+    if (-not [string]::Equals($ansi.GetString($ansi.GetBytes($temp)), $temp, [StringComparison]::Ordinal)) {
+        try {
+            $own = Join-Path $CompileRoot ('AudioMixerFix_' + [guid]::NewGuid().ToString('N'))
+            [void][IO.Directory]::CreateDirectory($own)
+            $env:TMP = $own; $env:TEMP = $own
+        } catch { $own = $null }   # no folder to be had there: the build is tried where it is
+    }
+    try { Add-Type -Language CSharp -TypeDefinition $Source }
+    catch { throw ("a helper type could not be compiled: {0} (the C# compiler worked in {1})" -f $_.Exception.Message, [IO.Path]::GetTempPath()) }
+    finally {
+        if ($own) {
+            $env:TMP = $oldTmp; $env:TEMP = $oldTemp
+            try { [IO.Directory]::Delete($own, $true) } catch { }
+        }
+    }
+}
+
 # ---- registry integrity-label helper (the part a .reg file cannot do) -------
 # Compiled ON DEMAND. Add-Type shells out to the C# compiler - measured at ~0.8 s for
 # this type and ~0.6 s for RegDel below. Sitting at the top of the script that cost was
@@ -209,7 +278,7 @@ function Backup-Shortcut([System.IO.FileInfo]$lnk) {
 # the type it actually uses.
 function Initialize-RegLabel {
     if ('RegLabel' -as [type]) { return }
-Add-Type -Language CSharp -TypeDefinition @'
+Add-KitType @'
 using System;
 using System.Runtime.InteropServices;
 public static class RegLabel {
@@ -254,7 +323,7 @@ public static class RegLabel {
 # Compiled ON DEMAND (~0.6 s): only -CleanGhostEndpoints ever needs this one.
 function Initialize-RegDel {
     if ('RegDel' -as [type]) { return }
-Add-Type -Language CSharp -TypeDefinition @'
+Add-KitType @'
 using System;
 using System.Runtime.InteropServices;
 using System.Collections.Generic;
@@ -657,7 +726,16 @@ function Fix-Store {
     }
     foreach ($s in $found) {
         $k = Get-Item -LiteralPath $s.PS
-        if ($k.SubKeyCount -gt 0) { & reg.exe export $s.Reg (Join-Path $BackupDir ('PropertyStore.' + ($s.Name -replace '[^A-Za-z]','') + '.' + (Stamp) + '.reg')) /y | Out-Null }
+        if ($k.SubKeyCount -gt 0) {
+            # A copy of the saved volumes, for the record. Nothing in this step removes them, so
+            # a copy that could not be written is a [WARN] and the label is still seen to. The
+            # export used to go unchecked, while the README lists this file among the backups.
+            $bk = Join-Path $BackupDir ('PropertyStore.' + ($s.Name -replace '[^A-Za-z]','') + '.' + (Stamp) + '.reg')
+            & reg.exe export $s.Reg $bk /y | Out-Null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $bk) -or (Get-Item -LiteralPath $bk).Length -eq 0) {
+                Report WARN ("{0}: the copy of its saved volumes could not be written (reg.exe exit {1}). This step removes none of them, so it goes on." -f $s.Name, $LASTEXITCODE)
+            }
+        }
         $label = [RegLabel]::Get($s.Sub)
         # The exact label Windows itself uses: Low, inherited by subkeys (OICI), no-write-up
         # only. This used to accept anything containing ";LW" - e.g. a Low label without
@@ -722,7 +800,7 @@ function Start-AudioDependents([string[]]$Names) {
 # ---- OPT-IN: rebuild the store natively ------------------------------------
 function Rebuild-Store {
     Section 'REBUILD store: delete + let the Windows Audio service recreate it'
-    if (-not (Test-PerUserAllowed 'rebuilding the volume store')) { return }
+    if (-not (Test-PerUserAllowed 'rebuilding the volume store' 'Rebuilding needs your own account and admin rights at once (it restarts the audio service), and a standard account cannot have both. Run the default fix instead, from an ordinary PowerShell window as yourself: it creates and labels the store without admin rights.')) { return }
     Report INFO 'This is the "let Windows do it" repair. WARNING: all RUNNING apps reset to 100% when the audio service restarts.'
     $found = @(Get-ExistingStores)
     # The preview only reads, so it needs no admin rights. It used to be refused with [FAIL]
@@ -923,7 +1001,8 @@ function Fix-Services {
             $mode = (Get-CimInstance Win32_Service -Filter "Name='$svc'").StartMode   # Auto/Manual/Disabled - locale-independent
             if ($CheckOnly) { Report INFO ("{0}: Status={1} StartMode={2}" -f $svc, $s.Status, $mode); continue }
             if ($mode -ne 'Auto') {
-                if ($Elevated) { Set-Service -Name $svc -StartupType Automatic; Report OK "$svc set to Automatic." }
+                # what it was goes into the line: this change has no backup file to look it up in
+                if ($Elevated) { Set-Service -Name $svc -StartupType Automatic; Report OK ("{0} set to Automatic (it was {1})." -f $svc, $(if ($mode) { $mode } else { 'not readable' })) }
                 else { Report WARN "$svc is $mode (want Automatic) - re-run elevated to fix." }
             }
             if ($s.Status -ne 'Running') {
@@ -1010,8 +1089,11 @@ function Fix-Browsers {
                 Report FAIL ("{0}: its argument list would be {1} characters and a shortcut holds 1023, so the flags cannot be added. Shorten the other arguments, then run this again." -f $lnk.FullName, $want.Length)
                 continue
             }
-            Ensure-BackupDir
-            Backup-Shortcut $lnk | Out-Null
+            # No backup, no change - and a [FAIL], as in every other step. Left to the catch
+            # at the end it was a [WARN] ("Could not process"), so a run that could back up
+            # nothing, and therefore fixed no shortcut, ended with exit 0 and "no failures".
+            try { Ensure-BackupDir; Backup-Shortcut $lnk | Out-Null }
+            catch { Report FAIL ("{0}: not changed, because its backup could not be written: {1}" -f $lnk.FullName, $_.Exception.Message); continue }
             $sc.Arguments = $want
             $sc.Save()
             $now = ([string]$wsh.CreateShortcut($lnk.FullName).Arguments).Trim()
@@ -1035,6 +1117,9 @@ function Set-BtAbsoluteVolume([bool]$Disable) {
     $cur = $null
     if (Test-Path $BtCtKey) { $cur = (Get-ItemProperty $BtCtKey -Name DisableAbsoluteVolume -ErrorAction SilentlyContinue).DisableAbsoluteVolume }
     if ($cur -eq $want) { Report OK ("Already set (DisableAbsoluteVolume = {0})." -f $want); return }
+    # Not set at all is the default, and the default is ON. -EnableBtAbsoluteVolume used to
+    # write a 0 over it all the same and then ask for a reboot that could change nothing.
+    if (-not $Disable -and $null -eq $cur) { Report OK 'Already on: DisableAbsoluteVolume is not set, and that is the default.'; return }
     if ($CheckOnly) { Report INFO ("WOULD set DisableAbsoluteVolume = {0} (currently {1})." -f $want, $(if ($null -eq $cur) { '<not set>' } else { $cur })); return }
     # after the preview, which only reads and needs no admin rights
     if (-not $Elevated) { Report FAIL 'Requires admin (HKLM write). Re-run this command from an elevated PowerShell window.'; return }
@@ -1048,7 +1133,8 @@ function Set-BtAbsoluteVolume([bool]$Disable) {
         Report FAIL ("Could not set DisableAbsoluteVolume = {0} (reg.exe exit {1}; the value now reads {2}), so a reboot would not change anything." -f $want, $rc, $(if ($null -eq $now) { '<not set>' } else { $now }))
         return
     }
-    Report OK ("DisableAbsoluteVolume = {0} written." -f $want)
+    # what it was goes into the line: this value has no backup file to look it up in
+    Report OK ("DisableAbsoluteVolume = {0} written (it was {1})." -f $want, $(if ($null -eq $cur) { '<not set>' } else { $cur }))
     Report WARN 'A REBOOT is required for the Bluetooth stack to apply this. After disabling: set the headset hardware volume near max just once, then use Windows sliders.'
 }
 
@@ -1067,6 +1153,7 @@ function Set-Enhancements([bool]$Off) {
     if (-not $Elevated -and -not $CheckOnly) { Report FAIL 'Requires admin (HKLM value write). Re-run this command from an elevated PowerShell window.'; return }
     $active = @(Get-ActiveRenderEndpoints | Where-Object { $_.State -eq 1 })
     if ($active.Count -eq 0) { Report WARN 'No active render endpoints found.'; return }
+    $changed = $false
     foreach ($ep in $active) {
         # The switch lives in the endpoint's FxProperties key - the effects store, where the
         # Sound control panel writes it. This step used to write it under Properties: the
@@ -1087,12 +1174,18 @@ function Set-Enhancements([bool]$Off) {
             Report FAIL ("{0}: backup of the endpoint key FAILED (reg.exe exit {1}) - left unchanged." -f $ep.Name, $LASTEXITCODE)
             continue
         }
+        # A write that fails is a [FAIL]: this value is the one thing the switch is for (it
+        # was a [WARN], and the run ended with exit 0).
         try {
             Set-ItemProperty -LiteralPath $propsPath -Name $SysFxValue -Value $want -Type DWord
+            $changed = $true
             Report OK ("{0}: enhancements set {1} (backup of endpoint key saved)." -f $ep.Name, $word)
-        } catch { Report WARN ("{0}: value write failed: {1}. Use the Settings toggle instead (README)." -f $ep.Name, $_.Exception.Message) }
+        } catch { Report FAIL ("{0}: value write failed: {1}. Use the Settings toggle instead (README)." -f $ep.Name, $_.Exception.Message) }
     }
-    if (-not $CheckOnly) { Report INFO 'Reboot (or restart the Windows Audio service - which resets live app volumes to 100%) for this to take effect.' }
+    # Only after a value was really written. This line used to end every run of the switch -
+    # one that found each output already set, one whose backups or writes had all failed -
+    # and sent the reader off to reboot, or to reset every live app volume, for nothing.
+    if ($changed) { Report INFO 'Reboot (or restart the Windows Audio service - which resets live app volumes to 100%) for this to take effect.' }
     if ($Off) { Report INFO 'Note: OEM audio apps/services (Nahimic, Dolby, DTS, Waves...) may flip enhancements back on - see README to stop them.' }
 }
 

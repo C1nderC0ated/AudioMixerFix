@@ -19,7 +19,9 @@
 //      The direct path sits 28 dB (at 100%) to 42 dB (at 500%) below the boosted copy and
 //      ahead of it by the latency, 60-160 ms: a faint pre-echo on headphones with sharp
 //      transients.
-//   3. A soft clipper above 0.95 full-scale prevents harsh digital clipping.
+//   3. A soft clipper above 0.95 full-scale prevents harsh digital clipping. While one
+//      app (or all audio) is boosted, the window shows on the slider from which boost on
+//      the sound that is playing reaches it (LevelTally, LevelView).
 //   4. On stop / last target exit / booster exit the mixer sliders are restored. A
 //      state file in %LocalAppData%\AppVolumeBooster (one per user, shared by every
 //      copy of the exe) self-heals volumes if the booster was killed hard.
@@ -706,10 +708,15 @@ namespace AppVolumeBoosterNs
             catch { return false; }
         }
 
+        // Where the limiter begins: a sample up to this size goes out as it is, a larger one is
+        // rounded off. LevelView works out from the same number how much of an app's sound a
+        // boost sends past it.
+        public const float Knee = 0.95f;
+
         public static float SoftClip(float s)
         {
-            if (s > 0.95f) return 0.95f + 0.05f * (float)Math.Tanh((s - 0.95f) / 0.05f);
-            if (s < -0.95f) return -0.95f - 0.05f * (float)Math.Tanh((-s - 0.95f) / 0.05f);
+            if (s > Knee) return Knee + 0.05f * (float)Math.Tanh((s - Knee) / 0.05f);
+            if (s < -Knee) return -Knee - 0.05f * (float)Math.Tanh((-s - Knee) / 0.05f);
             return s;
         }
     }
@@ -758,6 +765,168 @@ namespace AppVolumeBoosterNs
                 rCount -= take;
                 return take;
             }
+        }
+    }
+
+    // =============================== how loud the app's own sound is =================
+    // The limiter rounds off whatever a boost pushes past Native.Knee. How much of an app's
+    // sound that is depends on the sound: a quiet film takes 400% untouched, music that is
+    // at full level already has its peaks rounded off at 120%. So the capture keeps a tally of
+    // the sizes of the samples it gets - before the boost, which makes the tally hold for
+    // every slider position - over the last 16 seconds, and the window works out from it
+    // where on the slider the rounding begins (LevelView).
+    //
+    // The sizes are kept in 288 classes, thirty-two to each doubling, from 1/256 of full scale
+    // to twice full scale; a float's own bits name the class. A class is about 3% wide, and
+    // that is how exact the result can be: the sound in a class is taken to be spread evenly
+    // over it, so the start of a zone can be off by that much, either way.
+    // Smaller samples that are still sound are only counted: no slider position can bring them
+    // to the limiter (at 500% it begins at 1/131 of full scale in the capture). And what is
+    // below 1/131072 - silence - is not counted at all, so that a pause does not thin out the
+    // share.
+    [StructLayout(LayoutKind.Explicit)]
+    internal struct FloatBits
+    {
+        [FieldOffset(0)] public float F;
+        [FieldOffset(0)] public int I;
+    }
+
+    internal class LevelTally
+    {
+        public const int PerDoubling = 32;
+        public const int Classes = 9 * PerDoubling;    // nine doublings: 1/256 .. 2
+        public const int Seconds = 16;
+        public const int Silence = -9 * PerDoubling;   // classes below this one (1/131072) are not sound
+        const int PerSecond = 96000;               // samples of stereo sound at 48 kHz
+        readonly int[][] counts = new int[Seconds][];
+        readonly int[] quiet = new int[Seconds];   // sound below the smallest class
+        int cur, filled;                           // the second being written, and how much of it
+
+        public LevelTally()
+        {
+            for (int s = 0; s < Seconds; s++) counts[s] = new int[Classes];
+        }
+
+        // The class of a sample: its exponent and the first five bits of its mantissa, counted
+        // from 1/256, whose exponent field reads 119 (the sign is masked off). Below 0: smaller
+        // than every class.
+        internal static int ClassOf(float sample)
+        {
+            FloatBits b = new FloatBits();
+            b.I = 0;
+            b.F = sample;
+            return ((b.I >> 18) & 0x1FFF) - 119 * PerDoubling;
+        }
+
+        // The size at which a class begins. The one after the last is where that one ends: 2.0.
+        internal static double EdgeOf(int k)
+        {
+            return Math.Pow(2.0, -8 + k / PerDoubling) * (1.0 + (k % PerDoubling) / (double)PerDoubling);
+        }
+
+        // The capture thread only: one packet as it came from the app, before the boost.
+        public void Add(float[] data, int n)
+        {
+            int[] c = counts[cur];
+            int q = 0;
+            for (int i = 0; i < n; i++)
+            {
+                int k = ClassOf(data[i]);
+                if (k >= 0) c[k < Classes ? k : Classes - 1]++;
+                else if (k >= Silence) q++;
+            }
+            quiet[cur] += q;
+            Passed(n);
+        }
+
+        // A packet of silence: time passes, nothing is counted.
+        public void Skip(int n) { Passed(n); }
+
+        void Passed(int n)
+        {
+            filled += n;
+            if (filled < PerSecond) return;
+            filled = 0;
+            int next = (cur + 1) % Seconds;
+            Array.Clear(counts[next], 0, Classes);
+            quiet[next] = 0;
+            cur = next;
+        }
+
+        // Any thread: adds what this tally holds to a view. A second that is being started at
+        // this very moment may be read half cleared; the figures are for a display.
+        public void AddTo(LevelView v)
+        {
+            for (int s = 0; s < Seconds; s++)
+            {
+                int[] c = counts[s];
+                for (int k = 0; k < Classes; k++) v.Counts[k] += c[k];
+                v.Quiet += quiet[s];
+            }
+        }
+    }
+
+    // What a tally says about the slider: how much of the sound a boost of so many percent
+    // sends past the limiter's knee, and at which boost a given share of it is.
+    internal class LevelView
+    {
+        public readonly long[] Counts = new long[LevelTally.Classes];
+        public long Quiet;
+        // The shares at which the slider's two zones begin: half a percent of the sound rounded
+        // off, and five percent. A choice - not a measurement of what an ear notices.
+        public const double SomeShare = 0.005, MuchShare = 0.05;
+
+        public long Total
+        {
+            get { long t = Quiet; for (int k = 0; k < Counts.Length; k++) t += Counts[k]; return t; }
+        }
+
+        // Half a second of sound is the least anything is said about.
+        public bool Enough { get { return Total >= 48000; } }
+
+        // The sample size, in the capture, at which the limiter begins when the boost is that
+        // many percent: the gain is boost / DUCK, and what it multiplies is what was captured.
+        static double KneeAt(double percent) { return Native.Knee * BoostEngine.DUCK * 100.0 / percent; }
+
+        // The share of the sound (0..1) that a boost of that many percent rounds off.
+        public double ShareAt(int percent)
+        {
+            long total = Total;
+            if (total == 0 || percent <= 0) return 0;
+            double t = KneeAt(percent);
+            double over = 0;
+            for (int k = Counts.Length - 1; k >= 0; k--)
+            {
+                double lo = LevelTally.EdgeOf(k), hi = LevelTally.EdgeOf(k + 1);
+                if (t >= hi) break;
+                if (t <= lo) { over += Counts[k]; continue; }
+                over += Counts[k] * (hi - t) / (hi - lo);
+                break;
+            }
+            return over / total;
+        }
+
+        // The boost, in percent, at which that share of the sound is rounded off; int.MaxValue
+        // when no boost the classes can tell apart gets there.
+        public int PercentFor(double share)
+        {
+            long total = Total;
+            double need = share * total;
+            if (total == 0 || need <= 0) return int.MaxValue;
+            double above = 0;
+            for (int k = Counts.Length - 1; k >= 0; k--)
+            {
+                if (Counts[k] == 0) continue;
+                if (above + Counts[k] >= need)
+                {
+                    double lo = LevelTally.EdgeOf(k), hi = LevelTally.EdgeOf(k + 1);
+                    double size = hi - (hi - lo) * (need - above) / Counts[k];
+                    double p = KneeAt(1.0) / size;
+                    return p >= int.MaxValue ? int.MaxValue : (int)Math.Floor(p);
+                }
+                above += Counts[k];
+            }
+            return int.MaxValue;
         }
     }
 
@@ -1196,6 +1365,7 @@ namespace AppVolumeBoosterNs
         readonly List<AutoResetEvent> capEvs = new List<AutoResetEvent>();
         readonly List<Thread> capThreads = new List<Thread>();
         readonly List<SampleRing> mixRings = new List<SampleRing>();
+        readonly List<LevelTally> tallies = new List<LevelTally>();   // one per capture, like mixRings
 
         volatile bool running;
         volatile int targetPadFrames = 2400;  // standing render queue: 50 ms; +20 ms per dropout, max 150
@@ -1311,6 +1481,21 @@ namespace AppVolumeBoosterNs
         public bool BoostAll { get { return boostAll; } }
         // how many sessions are being held at the duck level right now
         public int DuckedCount { get { lock (duckLock) { return ducked.Count; } } }
+
+        // How loud the sound of what is being boosted has been over the last seconds, for the
+        // slider's zones (LevelView). Null when more than one thing is captured: what goes out
+        // then is their sum, rounded off once more after the mix, and no capture's own sound
+        // can vouch for a sum.
+        public LevelView Levels()
+        {
+            LevelView v = new LevelView();
+            lock (tallies)
+            {
+                if (tallies.Count != 1) return null;
+                tallies[0].AddTo(v);
+            }
+            return v;
+        }
 
         public void SetInitialPadMs(int ms)
         {
@@ -1542,16 +1727,18 @@ namespace AppVolumeBoosterNs
             Native.Check(cap.GetService(ref iidc, out oc), "capture GetService");
             IAudioCaptureClient capture = (IAudioCaptureClient)oc;
             SampleRing ring = new SampleRing();
+            LevelTally tally = new LevelTally();
             capClients.Add(cap);
             capEvs.Add(ev);
             mixRings.Add(ring);
-            Thread t = new Thread(delegate() { CaptureLoop(capture, ev, ring); });
+            lock (tallies) { tallies.Add(tally); }
+            Thread t = new Thread(delegate() { CaptureLoop(capture, ev, ring, tally); });
             t.IsBackground = true;
             t.Priority = ThreadPriority.Highest;
             capThreads.Add(t);
         }
 
-        void CaptureLoop(IAudioCaptureClient capture, AutoResetEvent ev, SampleRing ring)
+        void CaptureLoop(IAudioCaptureClient capture, AutoResetEvent ev, SampleRing ring, LevelTally tally)
         {
             uint idx = 0;
             try { Native.AvSetMmThreadCharacteristics("Pro Audio", ref idx); } catch { }
@@ -1583,10 +1770,12 @@ namespace AppVolumeBoosterNs
                     int samples = (int)frames * 2;
                     if (samples > tmp.Length) tmp = new float[samples];
                     float g = gain;
-                    if ((fl & K.BUF_SILENT) != 0) Array.Clear(tmp, 0, samples);
+                    if ((fl & K.BUF_SILENT) != 0) { Array.Clear(tmp, 0, samples); tally.Skip(samples); }
                     else
                     {
                         Marshal.Copy(p, tmp, 0, samples);
+                        // the app's own sound, before the boost: what the slider's zones are worked out from
+                        tally.Add(tmp, samples);
                         for (int i = 0; i < samples; i++)
                             tmp[i] = Native.SoftClip(tmp[i] * g);
                     }
@@ -2254,6 +2443,12 @@ namespace AppVolumeBoosterNs
         public static readonly Color StopHot = Color.FromArgb(196, 88, 88);
         public static readonly Color Groove = Color.FromArgb(60, 58, 76);
         public static readonly Color Warn = Color.FromArgb(232, 178, 76);
+        // The slider's two zones: amber where the loudest moments of the sound get rounded off
+        // (Warn, and a dim one for the part ahead of the thumb), red where loud passages are
+        // squashed. Hot is light enough to be read as small text on the window's background.
+        public static readonly Color WarnDim = Color.FromArgb(112, 92, 56);
+        public static readonly Color Hot = Color.FromArgb(255, 140, 130);
+        public static readonly Color HotDim = Color.FromArgb(116, 58, 62);
 
         public static void Button(Button b, Color fill, Color fillHot)
         {
@@ -2578,6 +2773,19 @@ namespace AppVolumeBoosterNs
         int min = 100, max = 500, val = 150;
         bool dragging;
         Font scaleFont;
+        int cleanTo, roughFrom;   // where the two zones begin, as values of the slider; 0 = no such zone
+
+        // The stretch of the scale on which the sound that is playing has its loudest moments
+        // rounded off (from clean on) and on which loud passages are squashed (from rough on).
+        // 0 for a zone there is none of. The window sets them while a boost runs.
+        public void SetZones(int clean, int rough)
+        {
+            if (clean == cleanTo && rough == roughFrom) return;
+            cleanTo = clean; roughFrom = rough;
+            Invalidate();
+        }
+        public int CleanTo { get { return cleanTo; } }
+        public int RoughFrom { get { return roughFrom; } }
 
         public int Minimum
         {
@@ -2637,6 +2845,16 @@ namespace AppVolumeBoosterNs
             return Pad + (int)Math.Round(T * inner);
         }
 
+        // where a value of the scale is on the groove, whether the thumb is there or not
+        float XOf(int v)
+        {
+            int span = max - min;
+            if (span <= 0) return Pad;
+            if (v < min) v = min;
+            if (v > max) v = max;
+            return Pad + (v - min) / (float)span * Math.Max(1, Width - 2 * Pad);
+        }
+
         int ValueFromX(int x)
         {
             int inner = Width - 2 * Pad;
@@ -2657,15 +2875,41 @@ namespace AppVolumeBoosterNs
             float grooveH = 8 * s, thumbR = 10 * s;
             float midY = 14 * s;
             RectangleF groove = new RectangleF(Pad, midY - grooveH / 2, Math.Max(1, Width - 2 * Pad), grooveH);
-            using (System.Drawing.Drawing2D.GraphicsPath p = Theme.Round(groove, grooveH / 2))
-            using (SolidBrush b = new SolidBrush(Theme.Groove))
-                g.FillPath(b, p);
             int tx = XFromValue();
+            // The zones begin where the window says they do; with none, both lie past the end.
+            float xa = cleanTo > 0 ? XOf(cleanTo) : groove.Right;
+            float xr = roughFrom > 0 ? Math.Max(xa, XOf(roughFrom)) : groove.Right;
+            using (System.Drawing.Drawing2D.GraphicsPath p = Theme.Round(groove, grooveH / 2))
+            {
+                using (SolidBrush b = new SolidBrush(Theme.Groove))
+                    g.FillPath(b, p);
+                // ahead of the thumb the zones are dim: amber, then red
+                if (xa < groove.Right)
+                {
+                    System.Drawing.Drawing2D.GraphicsState was = g.Save();
+                    g.SetClip(p, System.Drawing.Drawing2D.CombineMode.Intersect);
+                    if (xr > xa) using (SolidBrush b = new SolidBrush(Theme.WarnDim)) g.FillRectangle(b, xa, groove.Y, xr - xa, grooveH);
+                    if (groove.Right > xr) using (SolidBrush b = new SolidBrush(Theme.HotDim)) g.FillRectangle(b, xr, groove.Y, groove.Right - xr, grooveH);
+                    g.Restore(was);
+                }
+            }
             if (tx - Pad > 0)
             {
                 using (System.Drawing.Drawing2D.GraphicsPath p = Theme.Round(new RectangleF(Pad, groove.Y, tx - Pad, grooveH), grooveH / 2))
-                using (SolidBrush b = new SolidBrush(Focused ? Theme.AccentLight : Theme.AccentHot))
-                    g.FillPath(b, p);
+                {
+                    using (SolidBrush b = new SolidBrush(Focused ? Theme.AccentLight : Theme.AccentHot))
+                        g.FillPath(b, p);
+                    // behind the thumb they are bright: the thumb stands in them
+                    if (tx > xa)
+                    {
+                        System.Drawing.Drawing2D.GraphicsState was = g.Save();
+                        g.SetClip(p, System.Drawing.Drawing2D.CombineMode.Intersect);
+                        float end = Math.Min(tx, xr);
+                        if (end > xa) using (SolidBrush b = new SolidBrush(Theme.Warn)) g.FillRectangle(b, xa, groove.Y, end - xa, grooveH);
+                        if (tx > xr) using (SolidBrush b = new SolidBrush(Theme.Hot)) g.FillRectangle(b, xr, groove.Y, tx - xr, grooveH);
+                        g.Restore(was);
+                    }
+                }
             }
             using (SolidBrush b = new SolidBrush(Theme.Text))
                 g.FillEllipse(b, tx - thumbR, midY - thumbR, thumbR * 2, thumbR * 2);
@@ -3188,6 +3432,8 @@ namespace AppVolumeBoosterNs
         bool ready;           // SelfHeal and the first list are done
         bool exiting;         // Exit was chosen: the X-to-tray option does not apply
         internal bool CloseToTray;
+        LevelView levels;     // how loud the boosted app's own sound has been; null while that is not known
+        int cleanTo, roughFrom;   // the boost at which its loudest moments get rounded off, and at which loud passages are squashed
 
         const string ReadyLine = "Choose an app, set how loud, then press Start boost.";
 
@@ -3605,9 +3851,87 @@ namespace AppVolumeBoosterNs
             ToggleBoost();
         }
 
+        // Once a second while a boost runs: where on the slider the sound that is playing begins
+        // to be rounded off. What is known is kept while the app is quiet - a pause changes
+        // nothing about its sound - and dropped when the boost ends.
+        void UpdateLevels()
+        {
+            BoostEngine e = engine;
+            LevelView v = (starting || e == null || e.Stopped) ? null : e.Levels();
+            if (v == null) { if (levels != null) ShowLevels(null); return; }
+            if (v.Enough) ShowLevels(v);
+        }
+
+        // Takes a view (null: nothing is known) and shows it: the slider's zones, the line under
+        // the slider and the tray panel. The tests hand it views of their own making.
+        internal void ShowLevels(LevelView v)
+        {
+            const int never = int.MaxValue;
+            int lo = slider.Minimum, hi = slider.Maximum;
+            int clean = never, rough = never;
+            if (v != null)
+            {
+                clean = v.PercentFor(LevelView.SomeShare);
+                rough = v.PercentFor(LevelView.MuchShare);
+                // A zone that would begin at the very end of the scale, or past it, is none. And a
+                // clean stretch that ends within a tenth above "no boost" is none worth naming:
+                // the first zone then begins where the scale does.
+                if (clean >= hi) clean = never; else if (clean < lo + 10) clean = lo;
+                if (rough >= hi) rough = never; else if (rough < lo) rough = lo;
+            }
+            // Zones whose starts moved by less than the tally can tell apart keep their place:
+            // the figures come anew every second, and the line would flip between "220%" and
+            // "230%" for a sound that has not changed. Both starts are taken from one view or
+            // neither is - mixed, an older first start could lie above a newer second one.
+            bool first = levels == null || v == null;
+            levels = v;
+            if (first || !SamePlace(clean, cleanTo) || !SamePlace(rough, roughFrom)) { cleanTo = clean; roughFrom = rough; }
+            slider.SetZones(cleanTo == never ? 0 : cleanTo, roughFrom == never ? 0 : roughFrom);
+            ShowBoost();
+            SyncTray();
+        }
+
+        // Two starts of a zone that lie within 3% of each other - the width of one of the
+        // tally's classes. "Never" (int.MaxValue) is the same only as itself.
+        static bool SamePlace(int a, int b)
+        {
+            if (a == b) return true;
+            if (a == int.MaxValue || b == int.MaxValue) return false;
+            return Math.Abs((long)a - b) * 100 <= (long)Math.Max(a, b) * 3;
+        }
+
+        // What the app's own sound makes of the slider's position, in a sentence; "" while that
+        // is not known, and at "no boost", where there is nothing to say about it. state: 0 it
+        // stays clean, 1 its loudest moments are rounded off, 2 loud passages are squashed.
+        string LevelLine(out int state)
+        {
+            state = 0;
+            int v = slider.Value;
+            if (levels == null || v <= slider.Minimum) return "";
+            if (cleanTo == int.MaxValue) return "This sound stays clean at any setting.";
+            // The figure is "about": to the ten below. There is none when the first zone begins
+            // where the scale does.
+            string upTo = cleanTo > slider.Minimum ? "clean up to about " + (cleanTo / 10 * 10) + "%" : "";
+            if (v >= roughFrom)
+            {
+                state = 2;
+                return upTo == "" ? "Loud passages are being squashed - this sound is at full level already."
+                                  : "Loud passages are being squashed - " + upTo + ".";
+            }
+            if (v >= cleanTo)
+            {
+                state = 1;
+                return upTo == "" ? "Already at full level: any boost rounds off its loudest moments."
+                                  : "The loudest moments are being rounded off - " + upTo + ".";
+            }
+            // left of the first zone, which therefore begins above the start of the scale
+            return "C" + upTo.Substring(1) + " for this sound.";
+        }
+
         // Once a second.
         void OnTick()
         {
+            UpdateLevels();
             UpdateStatus();
             tickN++;
             bool idle = (engine == null && !starting);
@@ -3660,15 +3984,23 @@ namespace AppVolumeBoosterNs
             hint = 2;
         }
 
-        // The slider's value in words: the big number, and what it means.
+        // The slider's value in words: the big number, what it means, and - while a boost runs
+        // and the app has played - what the app's own sound makes of it (LevelLine). Without
+        // that, the old general warning from 300% on.
         void ShowBoost()
         {
             int v = slider.Value;
             boostLbl.Text = v + "%";
-            if (v <= 100) boostHint.Text = "100% is the normal volume - no boost.";
-            else
-                boostHint.Text = (v / 100.0).ToString("0.##", CultureInfo.InvariantCulture) + " times the normal volume" +
-                    (v >= 300 ? " - very loud; loud passages may sound squashed." : ".");
+            int state;
+            string line = LevelLine(out state);
+            string times = (v / 100.0).ToString("0.##", CultureInfo.InvariantCulture) + " times the normal volume";
+            string text;
+            if (v <= 100) text = "100% is the normal volume - no boost.";
+            else if (line == "") text = times + (v >= 300 ? " - very loud; loud passages may sound squashed." : ".");
+            else if (state == 0) text = times + ". " + line;
+            else text = line;
+            boostHint.Text = text;
+            boostHint.ForeColor = state == 2 ? Theme.Hot : (state == 1 ? Theme.Warn : Theme.Muted);
         }
 
         static string Friendly(string stopReason)
@@ -3881,7 +4213,12 @@ namespace AppVolumeBoosterNs
                 chkAutoBoost.Enabled = false;
                 list.Invalidate();
             }
-            else SyncModeEnabled();
+            else
+            {
+                SyncModeEnabled();
+                // every way a boost ends comes through here: what was known about its sound goes with it
+                if (levels != null) ShowLevels(null);
+            }
         }
 
         void ToggleBoost()
@@ -4169,8 +4506,11 @@ namespace AppVolumeBoosterNs
             // the window's "what to do" lines speak of its list and buttons: the panel says less
             string state = (idle && hint != 0) ? "Not boosting" : status.Text;
             bool can = true;
-            string what = idle ? TrayPreview(out can) : "The slider changes the boost at once.";
+            int levelState;
+            string levelLine = LevelLine(out levelState);
+            string what = idle ? TrayPreview(out can) : (levelLine != "" ? levelLine : "The slider changes the boost at once.");
             popup.Sync(engine != null && !starting, starting, statusDot.Fill, state, what, can, slider.Value);
+            popup.Slider.SetZones(slider.CleanTo, slider.RoughFrom);
         }
 
         protected override void Dispose(bool disposing)

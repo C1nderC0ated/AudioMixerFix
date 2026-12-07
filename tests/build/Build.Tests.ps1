@@ -17,8 +17,25 @@ $w = New-Build $Rig.Src (Join-Path $d 'AppVolumeBooster.exe') -Warn4
 Assert ($w.Count -eq 0) ('AnyCPU build at warning level 4: {0} warning(s)' -f $w.Count)
 $w = New-Build $Rig.Src (Join-Path $d 'x86\AppVolumeBooster.exe') -Platform x86 -Warn4
 Assert ($w.Count -eq 0) ('32-bit build at warning level 4: {0} warning(s)' -f $w.Count)
-$bb = [IO.File]::ReadAllText((Join-Path $Kit 'VolumeBooster\Build-Booster.cmd'))
+$bb = [IO.File]::ReadAllText((Get-KitFile 'VolumeBooster\Build-Booster.cmd'))
 Assert ($bb -match [regex]::Escape(($script:CscRefs -join ' '))) 'Build-Booster.cmd uses exactly the same three references'
+
+Write-Host '  -- Build-Booster.cmd itself, from a folder with an ampersand in its name --'
+# The script echoed its paths without quotes: from "R&D kit" the [OK] line ended at "...\R"
+# and cmd went on to run the rest of the path as a command ('D' is not recognized ...). A
+# copy of the script, its pause taken out, builds a copy of the source in a scratch folder of
+# that name. The kit's own exe is not touched.
+$amp = Join-Path $d 'R&D kit'
+New-Item -ItemType Directory -Force -Path $amp | Out-Null
+$copy = $bb.Replace("`r`npause`r`n", "`r`necho [PAUSE-REACHED]`r`n")
+Assert (-not $copy.Contains("`r`npause`r`n") -and $copy.Contains('[PAUSE-REACHED]')) 'the copy of the script does not wait for a key'
+[IO.File]::WriteAllText((Join-Path $amp 'Build-Booster.cmd'), $copy, (New-Object Text.ASCIIEncoding))
+Copy-Item -LiteralPath $Rig.Src -Destination (Join-Path $amp 'AppVolumeBooster.cs')
+$r = Invoke-Child $env:ComSpec ('/d /s /c "' + (Q (Join-Path $amp 'Build-Booster.cmd')) + '"')
+$built = Join-Path $amp 'AppVolumeBooster.exe'
+Assert ($r.Code -eq 0 -and (Test-Path -LiteralPath $built) -and $r.Out -match '\[PAUSE-REACHED\]') ('it builds there and ends with exit code 0 (got {0})' -f $r.Code)
+Assert ($r.Out.IndexOf('[OK]   Built: "' + $built + '"', [StringComparison]::OrdinalIgnoreCase) -ge 0) 'the [OK] line names the whole path (it stopped at the ampersand)'
+Assert ($r.Out -notmatch 'is not recognized') '... and nothing after it is run as a command'
 
 Write-Host '  -- the .NET Framework version it declares --'
 # The in-box compiler writes no target framework into an exe, and a program without one is

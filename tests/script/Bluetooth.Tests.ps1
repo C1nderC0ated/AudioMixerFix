@@ -22,12 +22,25 @@ Write-Host '  -- the write works (the test key stands in for the Bluetooth key) 
 $BtCtKey = "$TestKey\CT"
 $BtCtReg = 'HKCU\Software\AudioMixerFixTest\CT'
 Reset-Log; Set-BtAbsoluteVolume $true
-Assert ((Count-Reports '`[OK`] DisableAbsoluteVolume = 1 written.') -eq 1) 'disable: [OK] written'
+Assert ((Count-Reports '`[OK`] DisableAbsoluteVolume = 1 written (it was <not set>).') -eq 1) 'disable: [OK] written - and the line says what the value was, since no backup file does'
 Assert ((Get-ItemProperty $BtCtKey).DisableAbsoluteVolume -eq 1) '... and the value really is 1'
 Reset-Log; Set-BtAbsoluteVolume $false
-Assert ((Count-Reports '`[OK`] DisableAbsoluteVolume = 0 written.') -eq 1) 'enable: [OK] written'
+Assert ((Count-Reports '`[OK`] DisableAbsoluteVolume = 0 written (it was 1).') -eq 1) 'enable: [OK] written'
 Reset-Log; Set-BtAbsoluteVolume $false
 Assert ((Count-Reports '`[OK`] Already set*') -eq 1) 'running it again: "Already set"'
+
+Write-Host '  -- -EnableBtAbsoluteVolume where the value was never set --'
+# Not set is the default, and the default is on. The switch used to write a 0 over it all the
+# same and then ask for a reboot that could change nothing.
+$BtCtKey = "$TestKey\CT_fresh"
+$BtCtReg = 'HKCU\Software\AudioMixerFixTest\CT_fresh'
+New-Item -Path $BtCtKey -Force | Out-Null
+Reset-Log; Set-BtAbsoluteVolume $false
+Assert ((Count-Reports '`[OK`] Already on*not set*') -eq 1) 'it says absolute volume is on already'
+Assert ($null -eq (Get-ItemProperty $BtCtKey -Name DisableAbsoluteVolume -ErrorAction SilentlyContinue)) '... writes nothing'
+Assert ((Count-Reports '*REBOOT is required*') -eq 0) '... and asks for no reboot'
+$BtCtKey = "$TestKey\CT"
+$BtCtReg = 'HKCU\Software\AudioMixerFixTest\CT'
 
 Write-Host '  -- the preview, in an ordinary (not elevated) window --'
 $Elevated = $false; $CheckOnly = $true

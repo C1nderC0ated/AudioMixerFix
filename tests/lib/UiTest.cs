@@ -11,7 +11,7 @@ using System.Windows.Forms;
 namespace AppVolumeBoosterNs
 {
     // Drives the real MainForm (via reflection): first its app list, then the stop/start
-    // race, then the tray, the remembered level, the automatic boost, the keyboard shortcuts,
+    // race, the slider's zones, then the tray, the remembered level, the automatic boost, the keyboard shortcuts,
     // the X-to-tray option and the Start-with-Windows shortcut - with real engines on private
     // near-silent player processes, never on any real app.
     // Arguments: <report file> <player pid> [<second player pid>]. The second player is
@@ -51,6 +51,37 @@ namespace AppVolumeBoosterNs
             list.Items.Clear(); listPids.Clear(); listNames.Clear();
             list.Items.Add(label); listPids.Add(pid); listNames.Add(Process.GetProcessById((int)pid).ProcessName);
             list.SetItemChecked(0, true);
+        }
+
+        // a view of sound of every size up to that share of full scale (LevelTest.cs has the arithmetic)
+        static LevelView Sound(double quietPeak, double loudPeak)
+        {
+            LevelTally t = new LevelTally();
+            float[] packet = new float[960];
+            int at = 0;
+            for (int p = 0; p < 300; p++)
+            {
+                double peak = (p % 10 == 9) ? loudPeak : quietPeak;   // a tenth of the time loud
+                for (int i = 0; i < packet.Length; i++, at++)
+                {
+                    double phase = (at % 1994) / 1994.0;
+                    packet[i] = (float)((phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase) * peak * BoostEngine.DUCK);
+                }
+                t.Add(packet, packet.Length);
+            }
+            LevelView v = new LevelView();
+            t.AddTo(v);
+            return v;
+        }
+
+        // a view made by hand: so many samples in each of two size classes, the rest of a million quiet
+        static LevelView Made(int k1, long n1, int k2, long n2)
+        {
+            LevelView v = new LevelView();
+            v.Counts[k1] += n1;
+            v.Counts[k2] += n2;
+            v.Quiet = 1000000 - n1 - n2;
+            return v;
         }
 
         static AppEntry Row(string name, bool playing)
@@ -165,6 +196,109 @@ namespace AppVolumeBoosterNs
                 Toggle(f);
                 Check(F(f, "engine") == null && C.Stopped, "C stopped from the UI");
                 leftover = null;
+
+                log.AppendLine("  -- 6a. the slider's zones: what the boosted app's own sound makes of a boost --");
+                DarkSlider gs = (DarkSlider)F(f, "slider");
+                Label hint = (Label)F(f, "boostHint");
+                System.Windows.Forms.Timer uiTimer = (System.Windows.Forms.Timer)F(f, "uiTimer");
+                gs.Value = 150;
+                Check(hint.Text == "1.5 times the normal volume." && gs.CleanTo == 0 && gs.RoughFrom == 0, "with no boost running the line says what the number means, and the slider has no zones (" + hint.Text + ")");
+                ListOnly(f, player, "player");
+                Toggle(f);
+                WaitStart(f);
+                BoostEngine G = (BoostEngine)F(f, "engine");
+                leftover = G;
+                // Real sound through the real capture. The faint tone can only ever be "clean", so what
+                // is asserted first is that it was heard at all - a dead tally would look the same.
+                LevelView heard = null;
+                for (int i = 0; i < 500 && G != null && (heard == null || !heard.Enough); i++) { Application.DoEvents(); Thread.Sleep(10); heard = G.Levels(); }
+                Check(heard != null && heard.Enough && heard.Quiet > 0, "the capture's tally hears the player (" + (heard == null ? 0 : heard.Total) + " samples of sound in it)");
+                uiTimer.Stop();   // from here on the test does the ticking, so that no view is swapped under an assert
+                typeof(MainForm).GetMethod("OnTick", NP).Invoke(f, null);
+                Check(hint.Text == "1.5 times the normal volume. This sound stays clean at any setting." && gs.CleanTo == 0 && gs.RoughFrom == 0,
+                    "and the window says what that means: no boost rounds the tone off (" + hint.Text + ")");
+                // The other states cannot come from the tone: views of the test's own making, of a
+                // "quiet film with loud moments" and of sound that is at full level already.
+                LevelView film = Sound(0.05, 0.8);
+                int clean = film.PercentFor(LevelView.SomeShare), rough = film.PercentFor(LevelView.MuchShare);
+                string upTo = "clean up to about " + (clean / 10 * 10) + "%";
+                f.ShowLevels(film);
+                Check(clean >= 115 && rough > clean + 40 && rough < 480 && gs.CleanTo == clean && gs.RoughFrom == rough, "a view with two zones: the slider gets them where the view puts them (" + clean + "% and " + rough + "%)");
+                gs.Value = (clean / 5 - 1) * 5;
+                string times = (gs.Value / 100.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " times the normal volume. ";
+                Check(gs.Value > 100 && gs.Value < clean && hint.Text == times + "C" + upTo.Substring(1) + " for this sound." && hint.ForeColor == Theme.Muted, "below them, at " + gs.Value + "%, the line says how far the sound stays clean (" + hint.Text + ")");
+                gs.Value = (clean / 5 + 2) * 5;
+                Check(gs.Value < rough && hint.Text == "The loudest moments are being rounded off - " + upTo + "." && hint.ForeColor == Theme.Warn, "in the first zone, at " + gs.Value + "%: the loudest moments are rounded off, in amber (" + hint.Text + ")");
+                gs.Value = (rough / 5 + 2) * 5;
+                Check(hint.Text == "Loud passages are being squashed - " + upTo + "." && hint.ForeColor == Theme.Hot, "in the second, at " + gs.Value + "%: loud passages are squashed, in red (" + hint.Text + ")");
+                TrayPopup gp = new TrayPopup(f);
+                SetF(f, "popup", gp);
+                typeof(MainForm).GetMethod("SyncTray", NP).Invoke(f, null);
+                Check(gp.What.Text == hint.Text && gp.Slider.CleanTo == clean && gp.Slider.RoughFrom == rough, "the tray panel says the same and has the same zones");
+                gs.Value = 150;
+                f.ShowLevels(Sound(1.0, 1.0));
+                Check(gs.CleanTo == 100 && gs.RoughFrom >= 100 && gs.RoughFrom <= 102 && hint.Text == "Loud passages are being squashed - this sound is at full level already." && hint.ForeColor == Theme.Hot, "sound at full level already: the whole scale is in the zones, and the line names no boost that would be clean (" + hint.Text + ")");
+                gs.Value = 100;
+                Check(hint.Text == "100% is the normal volume - no boost." && hint.ForeColor == Theme.Muted && gp.What.Text == "The slider changes the boost at once.", "at 100% neither the line nor the tray panel says anything about the sound - there is no boost (the panel: " + gp.What.Text + ")");
+                // a clean stretch that ends within a tenth above "no boost" is none worth naming
+                LevelView nearly = Sound(0.05, 0.952);
+                int nearlyClean = nearly.PercentFor(LevelView.SomeShare);
+                f.ShowLevels(nearly);
+                gs.Value = 105;
+                Check(nearlyClean > 100 && nearlyClean < 110 && gs.CleanTo == 100 && hint.Text == "Already at full level: any boost rounds off its loudest moments." && hint.ForeColor == Theme.Warn,
+                    "a sound whose loudest moments are rounded off from " + nearlyClean + "% on: the zone begins where the scale does, and at 105% the line is one sentence that agrees with it (" + hint.Text + ")");
+                // The same sound a second later: starts that moved by less than the tally can tell
+                // apart stay where they are, and a start that moved further takes the other one along -
+                // both come from one view or neither does. The views are made by hand.
+                double knee100 = Native.Knee * BoostEngine.DUCK * 100.0;
+                int kc = LevelTally.ClassOf((float)(knee100 / 230)), kr = LevelTally.ClassOf((float)(knee100 / 400));
+                LevelView s1 = Made(kc, 5000, kr, 100000), s2 = Made(kc, 10000, kr, 100000), s3 = Made(kc - 3, 5000, kr, 60000);
+                f.ShowLevels(s1);
+                int c1 = gs.CleanTo, r1 = gs.RoughFrom;
+                int c2 = s2.PercentFor(LevelView.SomeShare);
+                f.ShowLevels(s2);
+                Check(c1 == s1.PercentFor(LevelView.SomeShare) && c2 != c1 && Math.Abs(c2 - c1) * 100 <= c1 * 3 && gs.CleanTo == c1 && gs.RoughFrom == r1,
+                    "a view whose zones begin within 3% of where they are leaves them there (" + c1 + "% stays, the new view said " + c2 + "%)");
+                int c3 = s3.PercentFor(LevelView.SomeShare), r3 = s3.PercentFor(LevelView.MuchShare);
+                f.ShowLevels(s3);
+                Check(Math.Abs(c3 - c1) * 100 > c1 * 3 && r3 != r1 && Math.Abs(r3 - r1) * 100 <= r1 * 3 && gs.CleanTo == c3 && gs.RoughFrom == r3,
+                    "when one start has moved further, both are taken from the new view (" + c3 + "% and " + r3 + "%; the second alone had moved from " + r1 + "% only)");
+                // a zone that would begin at the very end of the scale is none
+                int ke = LevelTally.ClassOf((float)(knee100 / 500.4));
+                LevelView atEnd = null;
+                for (long n = 5000; n <= 400000 && atEnd == null; n += 25) { LevelView t = Made(ke, n, 0, 0); if (t.PercentFor(LevelView.SomeShare) == 500) atEnd = t; }
+                gs.Value = 150;
+                if (atEnd != null) f.ShowLevels(atEnd);
+                Check(atEnd != null && gs.CleanTo == 0 && gs.RoughFrom == 0 && hint.Text == "1.5 times the normal volume. This sound stays clean at any setting.",
+                    "a first zone that would begin at exactly 500%, the end of the scale, is none: no zone, and the line does not speak of \"about 500%\" (" + hint.Text + ")");
+                SetF(f, "popup", null);
+                gp.Dispose();
+                gs.Value = 150;
+                f.ShowLevels(film);
+                Toggle(f);   // Stop
+                leftover = null;
+                Check(F(f, "levels") == null && gs.CleanTo == 0 && gs.RoughFrom == 0 && hint.Text == "1.5 times the normal volume." && hint.ForeColor == Theme.Muted, "when the boost ends, what was known about its sound goes with it (" + hint.Text + ")");
+                if (player2 != 0)
+                {
+                    // two apps at once: what goes out is their sum, and neither capture can vouch for that
+                    CheckedListBox both = (CheckedListBox)F(f, "list");
+                    List<uint> bothPids = (List<uint>)F(f, "listPids");
+                    List<string> bothNames = (List<string>)F(f, "listNames");
+                    ListOnly(f, player, "player");
+                    both.Items.Add("player2"); bothPids.Add(player2); bothNames.Add(Process.GetProcessById((int)player2).ProcessName);
+                    both.SetItemChecked(1, true);
+                    Toggle(f);
+                    WaitStart(f);
+                    BoostEngine G2 = (BoostEngine)F(f, "engine");
+                    leftover = G2;
+                    for (int i = 0; i < 150; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                    typeof(MainForm).GetMethod("OnTick", NP).Invoke(f, null);
+                    Check(G2 != null && !G2.Stopped && G2.Levels() == null && gs.CleanTo == 0 && hint.Text == "1.5 times the normal volume.", "with two apps boosted at once there are no zones and no claim (" + hint.Text + ")");
+                    Toggle(f);
+                    leftover = null;
+                }
+                uiTimer.Start();
+                ListOnly(f, player, "player");
 
                 if (player2 != 0)
                 {

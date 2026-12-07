@@ -31,6 +31,10 @@ installation. If you never run it, it does nothing.
 
 The line under the button says in plain words what is going on - *Boosting Thorium at 150%*, *Waiting - no sound from Thorium yet*, *Stopped: the app was closed* - and the smaller line below it gives the details. Under the slider the window says what the number means (*1.5 times the normal volume*). The booster remembers the level each app was last boosted at: check Thorium and the slider goes to Thorium's level, check Discord and it goes to Discord's.
 
+**How far the slider can go: its two zones.** While one app (or all audio) is being boosted, the slider shows what that app's own sound makes of a boost. Its track turns amber from the boost at which the loudest moments of what is playing begin to be rounded off, and red from the one at which loud passages are squashed, and the line under it says where you are: *Clean up to about 220% for this sound*, *The loudest moments are being rounded off*, *Loud passages are being squashed*. A quiet film leaves the whole track clear (*This sound stays clean at any setting*). Music that is at full level already has no clean range at all, and the window says that instead of leaving you to hear it. The zones appear a second or two after the app starts to play, follow what it plays, show in the tray panel as well, and are gone when the boost ends.
+
+![The slider while a boost runs: clear, then amber, then red](VolumeBooster/booster-zones.png)
+
 **Options (the gear button).** Three choices that are off unless you switch them on:
 
 - **Start with Windows, in the tray** - a shortcut in your Startup folder starts the booster into the notification area at logon. With an app set to boost automatically, that is all it takes: log on, play, it is loud.
@@ -65,6 +69,7 @@ a boost is active:
 - a new entry `AppVolumeBooster` appears in the mixer - that is the boosted copy (leave it at 100%). Windows does not remember this entry: it starts at 100% every time and leaves nothing behind in the volume store;
 - audio arrives with ~60 ms extra latency (fine for music/video/games; noticeable in rhythm games). That is a real 50 ms buffer, filled before the boosted copy starts, so a hiccup of up to ~50 ms passes without a sound. If the machine is busier than that - e.g. a demanding game - the booster grows the buffer by 20 ms per audible dropout, up to ~160 ms, instead of continuing to glitch. The glitch counter counts exactly those dropouts: one per gap, however long it lasts. The status line shows the current latency (*Delay about 60 ms*) and the number of dropouts so far. After 90 seconds without a dropout it comes back down by 20 ms, and so on, step by step, to ~60 ms;
 - a soft limiter rounds off peaks above 95% full scale, so high boost on already-loud material compresses rather than crackles. At 500% that kicks in earlier. Mixing two loud apps can hit the limiter sooner than one app would. If the result sounds squashed, the source is already near maximum - there is nothing left to boost cleanly.
+- the slider's zones come from the sound itself. While it boosts one app (or all audio), the booster keeps a tally of how large that app's samples are - as captured, before the boost, over the last 16 seconds, silence left out - and so knows for every slider position how much of the sound the limiter would round off. The amber zone begins where that is 0.5% of the sound, the red one where it is 5%. Both shares are a choice, not a measurement of what an ear notices: nothing was listened to. The tally sorts sizes into classes about 3% wide, and the line rounds its figure down to the ten (*about 220%*), so neither is exact. With more than one thing boosted at once - two apps, or an app and system sounds - there are no zones: what goes out then is their sum, rounded off once more after the mix, and no single app's sound says what the sum does.
 
 When the boost stops - for any reason - the slider(s) are restored to their previous values, including a level you had set very low yourself: it is kept as it was, not reset to 100%.
 
@@ -98,6 +103,7 @@ this kit manages.
 - **Boost all audio ducks every session** on every active output, not only the apps you had checked. New apps that start making sound are ducked too, until you stop.
 - **Boost all audio never runs alongside another booster.** It captures everything except itself - which would include another booster's already-boosted output, boosting it a second time. So it refuses to start while another booster is playing, and while it runs, any other boost refuses to start.
 - **The booster will not boost an app it is running inside.** Per-app capture takes the target's whole process tree, so if you launch the booster *from* a program - a shell, a script, a terminal - and then boost that same program, it would capture its own boosted output, amplify it again, and run away into feedback at whatever the slider says. Double-clicking the exe is never affected, because its parent is Explorer. The case is detected before any audio starts and refused with an explanation; "Boost all audio" is immune either way, since it captures everything *except* the booster. If the list of running processes cannot be read at all, a per-app boost refuses to start, because that check could then not be made.
+- **The slider's zones are arithmetic, not hearing.** They say how much of the sound passes the limiter, counted over the last 16 seconds; what that sounds like depends on the material and was not listened to. They need half a second of sound before they appear, they are shown only while a single thing is boosted, and after a quiet stretch the first loud moment can land where the slider showed no zone yet.
 - **Protected (DRM) audio paths** may deliver silence to the capture API; if an app produces silence when boosted, that is why.
 - **Anti-cheat safe by construction**: nothing is injected into any process - the audio is read through a public OS API, same as OBS. Games cannot tell the difference.
 - **Unsigned exe**: SmartScreen or an antivirus may warn on first run - expected for any home-built exe. The full source sits next to it, and `Build-Booster.cmd` reproduces the exe from that source using only Windows' own compiler.
@@ -233,6 +239,18 @@ brackets); the audio tests again used only the private near-silent test process.
   (`--name` was not affected: it finds its processes the way `Get-Process` does.) Found by
   ProcessInfo on a machine where one process was in that state; the test now starts such a
   process itself.
+- Added 2026-12-08: the slider's zones - while one app or all audio is boosted, the track
+  turns amber and red from the boosts at which the limiter begins to round off that sound,
+  and the line under the slider says how far it stays clean. The arithmetic is checked on
+  made-up sound with the answers worked out by hand (Levels, in the fast tests), and each of
+  nine deliberately broken copies of the source fails that test. With the tests' faint tone
+  only one state can come from real sound - *stays clean at any setting* - and UiRace first
+  makes sure the capture heard the tone at all; the amber and red states were made from
+  made-up tallies and looked at in pictures of the window taken off screen. Nothing was
+  listened to: where rounding becomes audible was not measured, and the two shares the zones
+  begin at are a choice. Keeping the tally costs the capture about half a millisecond for
+  each second of sound (timed on this machine). The same test pins what the limiter does
+  above its knee, which no test had looked at.
 - The exe in the kit had not been rebuilt since 2026-09-23 while its source was being fixed,
   and no test could notice. The build test now compares the shipped exe with a fresh build.
 

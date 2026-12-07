@@ -89,10 +89,11 @@ The `-Status` command shows whether this component is installed, as information 
 
 ## The script
 
-You can run this script multiple times without issues. It saves everything it changes to a `backups\` folder located next to the script (wherever you place the kit). If that folder cannot be written to (for example, the kit is on a write-protected USB stick or a read-only share), the backups go to `%LOCALAPPDATA%\AudioMixerFix\backups` instead, and the script tells you so. If no backup can be written anywhere, the steps that need one are reported as `[FAIL]` and change nothing. 
+You can run this script multiple times without issues. It saves a copy of every file and registry key it changes to a `backups\` folder located next to the script (wherever you place the kit). If that folder cannot be written to (for example, the kit is on a write-protected USB stick or a read-only share), the backups go to `%LOCALAPPDATA%\AudioMixerFix\backups` instead, and the script tells you so. If no backup can be written anywhere, the steps that need one are reported as `[FAIL]` and change nothing. Three settings have no copy file: a service's start mode and the Bluetooth value - the line that reports the change says what each was before - and the store's security label, where there is nothing to put back. 
 An unexpected error inside one step does not stop the whole run: it shows up as a `[FAIL]` line naming that step, and the remaining steps and the Summary still run. 
-It works correctly regardless of your system's language settings (for example, on Cyrillic Windows) because it uses SIDs and service names and never interprets localized output.
+It works correctly regardless of your system's language settings (for example, on Cyrillic Windows) because it uses SIDs and service names and never interprets localized output. A user name in an alphabet that the system's code page does not hold (a Cyrillic name on an English Windows) is fine as well: until 2026-12-07 the store's label could be neither read nor set on such a PC, because the C# compiler behind the script's label helper cannot work in a temp folder with such a name.
 The commands below are written as `.\Fix-AudioMixer.ps1 ...`. On a PC where PowerShell has never been allowed to run scripts, a downloaded copy is refused in that form; run it as `powershell -NoProfile -ExecutionPolicy Bypass -File .\Fix-AudioMixer.ps1 <switch>`, which bypasses the policy for that one run only (the launcher does the same).
+`Fix-AudioMixer.cmd` and `Check-Store.bat` always start Windows PowerShell 5.1, the one that is part of Windows. Started from a PowerShell 7 window, they first clear the module path they inherit from it, and the script does the same for itself when it is started by hand in a cmd window opened from PowerShell 7: otherwise Windows PowerShell can find 7's modules ahead of its own, fail to load them, and with them every cmdlet of those modules. That comes from Microsoft's documentation (`about_PSModulePath`) and was tested with a stand-in for 7's module folders - the PC this was written on has no PowerShell 7.
 
 | Command | What it does |
 |---|---|
@@ -110,7 +111,7 @@ The commands below are written as `.\Fix-AudioMixer.ps1 ...`. On a PC where Powe
 The `-CheckOnly` command can be combined with the optional switches. For example, you can use `.\Fix-AudioMixer.ps1 -DisableEnhancements -CheckOnly`. 
 Only one action switch runs per invocation. Passing two that contradict each other (say `-DisableBtAbsoluteVolume -EnableBtAbsoluteVolume`) is refused by name rather than silently running whichever comes first. 
 Exit codes: **0** nothing failed, **1** at least one `[FAIL]` line, **2** the command line itself was wrong - an unknown or misspelled switch (named in the message, with the list of valid ones), or two action switches at once. 
-On a **standard (non-admin) account**, approving the prompt with an administrator's password runs the script as *that* administrator. The per-user steps - volume store, BleachBit rule, browser shortcuts - are then skipped with a `[FAIL]` instead of being applied to the administrator's profile; run the script from an ordinary PowerShell window for those (they need no admin rights), as `powershell -NoProfile -ExecutionPolicy Bypass -File .\Fix-AudioMixer.ps1` - the form the Quick Guide gives. 
+On a **standard (non-admin) account**, approving the prompt with an administrator's password runs the script as *that* administrator. The per-user steps - volume store, BleachBit rule, browser shortcuts - are then skipped with a `[FAIL]` instead of being applied to the administrator's profile; run the script from an ordinary PowerShell window for those (they need no admin rights), as `powershell -NoProfile -ExecutionPolicy Bypass -File .\Fix-AudioMixer.ps1` - the form the Quick Guide gives. `-RebuildStore` is the one exception: it needs your own account and admin rights at once, which a standard account cannot have - the default fix, run as yourself, creates and labels the store without them. 
 Run the kit from a local drive: an elevated window cannot see a drive letter mapped in your session, so `Fix-AudioMixer.cmd` refuses to start from a mapped network drive and says so. If BleachBit is open, close it first - while it runs it can save its settings over the fix, so the script leaves its config alone and tells you.
 
 ---
@@ -174,7 +175,8 @@ This script will detect and create any missing components, such as the store, la
 - To revert browser flags, use `-Revert`. For Bluetooth, use `-EnableBtAbsoluteVolume` and then restart your computer.
 - For enhancements, run `-EnableEnhancements` and reboot (it sets the `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5` value in the endpoint's `FxProperties` key back to 0); the toggle in Settings does the same. Timestamped `.reg` backups of all affected endpoints are in the `backups\` folder.
 - A ghost endpoint removed by `-CleanGhostEndpoints` cannot be brought back from its backup (Windows refuses to create those keys again). Reconnect the device, or reinstall its driver, and Windows registers it anew.
-- All other changes have timestamped copies in `backups\` (or in `%LOCALAPPDATA%\AudioMixerFix\backups`, if the script said it used that folder), including `bleachbit.ini.*`, `PropertyStore.*.reg`, `*.lnk.*.bak`, and `endpoint.*.reg`. 
+- The other files and registry keys it changes have timestamped copies in `backups\` (or in `%LOCALAPPDATA%\AudioMixerFix\backups`, if the script said it used that folder), including `bleachbit.ini.*`, `PropertyStore.*.reg`, `*.lnk.*.bak`, and `endpoint.*.reg`.
+- Two changes have no copy file, and the line that reports each one says what the setting was: an audio service set to Automatic (`... set to Automatic (it was Manual).` - put it back in `services.msc`), and the Bluetooth value (`... written (it was <not set>).`). 
 - Shortcut backups are named `<name>.lnk.<hash>.<timestamp>.bak`. The hash identifies which folder the shortcut came from: Desktop, the Start Menu and the taskbar pin folder routinely hold shortcuts with the *same* file name, so the name alone cannot tell them apart. `backups\shortcut-sources.txt` maps every backup file back to the exact path it was copied from.
 
 ## Primary Information Sources
@@ -188,7 +190,7 @@ This utility **will not** be actively maintained, unless it becomes popular for 
 
 ## Optional Add-on: Per-App Volume Booster
 
-`VolumeBooster\AppVolumeBooster.exe` (optional, added 2026-08-23, multi-app update 2026-09-20, audit and rebuild 2026-09-30, tray and automatic boost 2026-10) boosts one or more chosen applications past 100% - up to 500% - and can optionally include Windows system sounds or all audio on the default device. It can sit in the tray, start a chosen app's boost by itself whenever that app plays, and be driven by keyboard shortcuts. No drivers, no admin rights, nothing installed; if you never run it, it changes nothing.
+`VolumeBooster\AppVolumeBooster.exe` (optional, added 2026-08-23, multi-app update 2026-09-20, audit and rebuild 2026-09-30, tray and automatic boost 2026-10, the slider's zones 2026-12) boosts one or more chosen applications past 100% - up to 500% - and can optionally include Windows system sounds or all audio on the default device. It can sit in the tray, start a chosen app's boost by itself whenever that app plays, and be driven by keyboard shortcuts. While it boosts, its slider shows how far the sound that is playing can go before the limiter starts to round it off. No drivers, no admin rights, nothing installed; if you never run it, it changes nothing.
 
 ![The booster window](VolumeBooster/booster-window.png)
 
@@ -202,4 +204,4 @@ The `tests` folder holds the checks that keep the kit from bringing back a bug i
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\Run-Tests.ps1
 ```
 
-That takes about three minutes. Add `-Audio` to include the booster's tests, which take about ten more minutes and play a faint tone from a hidden test process. The tests change nothing on the machine; **tests\README.md** says exactly what they touch and what each one guards.
+That takes about four minutes. Add `-Audio` to include the booster's tests, which take about ten more minutes and play a faint tone from a hidden test process. The tests change nothing on the machine; **tests\README.md** says exactly what they touch and what each one guards.

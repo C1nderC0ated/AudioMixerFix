@@ -35,6 +35,17 @@ Fix-BleachBit
 Assert ((Count-Reports '`[FAIL`] Skipped the BleachBit rule*') -eq 1) 'refuses with a FAIL that names the step'
 Assert ((Get-Content -LiteralPath $ini -Raw) -match 'windows_volume_mixer = True') 'the wrong profile''s file was NOT edited'
 
+Write-Host '  -- -RebuildStore under such an elevation: where the refusal sends the reader --'
+# Every refusal ended "run it again from an ordinary window - this step needs no admin
+# rights". -RebuildStore got that sentence too, and in the ordinary window it then said
+# "Requires admin": a circle with no way out, since a standard account cannot be both.
+. ([scriptblock]::Create((Get-ShippedFunction 'Rebuild-Store')))
+Reset-Log
+Rebuild-Store
+$line = @($global:Reports | Where-Object { $_ -like '`[FAIL`] Skipped rebuilding the volume store*' })
+Assert ($line.Count -eq 1 -and $global:Calls.Count -eq 0) 'it is refused by name, before anything is touched'
+Assert ($line.Count -eq 1 -and $line[0] -notmatch 'needs no admin rights' -and $line[0] -match 'admin rights at once' -and $line[0] -match 'default fix') 'and the line says the step needs the account and admin rights at once, and names the default fix (it sent the reader to a window where the step cannot run)'
+
 Write-Host '  -- the same account, desktop owner matching again --'
 function Get-DesktopOwnerSid { $MyIdentity.User.Value }
 $script:WrongProfileCache = $null

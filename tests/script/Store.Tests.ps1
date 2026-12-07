@@ -45,7 +45,7 @@ function reg.exe {
     if ($args[0] -eq 'add') {
         if ($global:AddFails) { $global:LASTEXITCODE = 1; return }
         New-Item -Path ('HKCU:\' + ($args[1] -replace '^HKCU\\', '')) -Force | Out-Null
-    } elseif ($args[0] -eq 'export') { Set-Content -LiteralPath $args[2] -Value 'x' }
+    } elseif ($args[0] -eq 'export') { if ($global:ExportFails) { $global:LASTEXITCODE = 1; return }; Set-Content -LiteralPath $args[2] -Value 'x' }
 }
 function Set-Case([bool]$Canon, [bool]$Variant) {
     Reset-Log
@@ -53,7 +53,7 @@ function Set-Case([bool]$Canon, [bool]$Variant) {
     if ($Canon) { New-Item -Path $Stores[0].PS -Force | Out-Null }
     if ($Variant) { New-Item -Path $Stores[1].PS -Force | Out-Null }
     [RegLabel]::L.Clear(); [RegLabel]::SetCalls.Clear(); [RegLabel]::FailOn = ''
-    $global:AddFails = $false
+    $global:AddFails = $false; $global:ExportFails = $false
 }
 function Count-Calls([string]$like) { @($global:Calls | Where-Object { $_ -like $like }).Count }
 
@@ -100,6 +100,22 @@ Assert ((Count-Reports '`[OK`] canonical (IE LowRegistry): applied the Low label
 Reset-Log; [RegLabel]::SetCalls.Clear()
 Fix-Store
 Assert ([RegLabel]::SetCalls.Count -eq 0 -and (Count-Reports '*saved entr*') -eq 0) 'a second run finds nothing left to do'
+
+Write-Host '  -- the copy of the saved volumes cannot be written --'
+# The export went unchecked: no file and not a word about it, while the README lists the
+# file among the backups. The step removes nothing, so it is a [WARN] and the label is
+# still put right.
+Set-Case $true $false
+[RegLabel]::L[$canonSub] = 'S:(ML;;NW;;;LW)'
+New-Item -Path "HKCU:\$canonSub\dddd_0" -Force | Out-Null
+$global:ExportFails = $true
+Fix-Store
+Assert ((Count-Reports '`[WARN`] canonical (IE LowRegistry): the copy of its saved volumes could not be written (reg.exe exit 1)*') -eq 1) 'a [WARN] that says so (it went unchecked)'
+Assert ([RegLabel]::Get($canonSub) -eq $LOW -and (Count-Reports '`[FAIL`]*') -eq 0) 'and the label is still put right: the step removes nothing, so it does not stop'
+Set-Case $true $false
+New-Item -Path "HKCU:\$canonSub\dddd_0" -Force | Out-Null
+Fix-Store
+Assert ((Count-Reports '`[WARN`]*copy of its saved volumes*') -eq 0 -and (Count-Calls 'reg.exe export*') -eq 1) 'with a copy that is written, there is no such line'
 
 Write-Host '  -- what -Status says about a label --'
 $medium = '(none = Medium)'

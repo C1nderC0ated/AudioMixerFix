@@ -23,4 +23,13 @@ $global:NoSuchService = @('Audiosrv')
 Reset-Log; Fix-Services
 Assert ((Count-Reports '`[FAIL`] Audiosrv*Cannot find any service*') -eq 1) 'still says so'
 
+Write-Host '  -- a start mode that is changed --'
+# This change has no backup file, so the line that reports it is the record of what the
+# mode was. It said "set to Automatic." and nothing more.
+function Set-Service { param($Name, $StartupType) $global:Calls.Add("Set-Service $Name $StartupType") }
+$global:NoSuchService = @()
+Reset-Log; Fix-Services
+Assert ((Count-Reports '`[OK`] Audiosrv set to Automatic (it was Manual).') -eq 1 -and (Count-Reports '`[OK`] AudioEndpointBuilder set to Automatic (it was Manual).') -eq 1) 'the [OK] says what the mode was before'
+Assert (@($global:Calls | Where-Object { $_ -like 'Set-Service * Automatic' }).Count -eq 2) '... for both services, each set once'
+
 Complete-Test

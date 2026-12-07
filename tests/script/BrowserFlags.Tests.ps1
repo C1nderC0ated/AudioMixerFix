@@ -99,6 +99,20 @@ Write-Host ('     ' + ($global:Reports | Where-Object { $_ -match 'FAIL|OK' } | 
 Assert ((Count-Reports '`[FAIL`]*a shortcut holds 1023*') -eq 1 -and (Count-Reports '`[OK`] Added flags*') -eq 0) 'a [FAIL] that says why - it used to print "[OK] Added flags" on every run with the switch cut off'
 Assert ($after -ceq $long) 'and the shortcut is left exactly as it was'
 
+Write-Host '  -- no backup can be written --'
+# A backup that failed fell into the step's general catch: a [WARN] "Could not process", exit
+# code 0 and "no failures reported" from the launcher - with not one shortcut fixed. The
+# README promises a [FAIL] for a step that cannot make its backup.
+$s = $w.CreateShortcut("$tmp\Thorium.lnk"); $s.Arguments = '--incognito'; $s.Save()
+function Ensure-BackupDir { throw 'no folder for backups could be written (stub), so nothing was changed here' }
+Reset-Log
+Fix-Browsers
+function Ensure-BackupDir { }
+$after = $w.CreateShortcut("$tmp\Thorium.lnk").Arguments
+Write-Host ('     ' + ($global:Reports | Where-Object { $_ -match 'FAIL|WARN' } | Select-Object -First 1))
+Assert ((Count-Reports '`[FAIL`]*not changed, because its backup could not be written*') -eq 1 -and (Count-Reports '`[WARN`]*') -eq 0 -and (Count-Reports '`[OK`] Added flags*') -eq 0) 'a [FAIL] for that shortcut (it was a [WARN], and the run ended with exit code 0)'
+Assert ($after -ceq '--incognito') 'and the shortcut is left exactly as it was'
+
 Write-Host '  -- where shortcuts are looked for --'
 # The step above ran on a stub list. This is the real Get-Shortcuts, with %APPDATA% and
 # %ProgramData% pointed at a scratch "profile" (the two Desktop folders cannot be pointed

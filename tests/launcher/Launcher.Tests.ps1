@@ -81,6 +81,37 @@ Assert (($r.Code -eq 1) -and ($r.Out -match 'Fix-AudioMixer\.ps1 is not in the f
 Assert ($r.Out -notmatch '\[WOULD-ELEVATE\]|\[WORKER-RAN\]') '... before asking for elevation (it used to go through the prompt and end with PowerShell''s own error)'
 Assert (($r.Out -match 'one by one') -and ($r.Out -match 'exactly that')) '... and covers files downloaded one by one, naming the exact file name to keep (it only spoke of a ZIP)'
 
+Write-Host '  -- started from a PowerShell 7 window (a stand-in for its module folders) --'
+# cmd hands 7's module folders on to the Windows PowerShell the launcher starts, which then
+# cannot load its own cmdlets. Not elevated, the launcher's Start-Process failed and it said
+# "Elevation was declined or failed" although nothing had been asked; elevated, the script
+# died at its first Write-Host under "Review the [FAIL] lines above", with none there. Both
+# of the launcher's PowerShell lines run for real here - the second on a stub script that
+# uses cmdlets and leaves a marker - with -Verb RunAs swapped for -Wait as below.
+$standIn = Get-StandInEnv (Join-Path $scratch 'ps7')
+$r = Invoke-Child $env:ComSpec '/d /c powershell -NoProfile -Command "Write-Host reached"' $standIn
+Assert ($r.Code -ne 0 -and $r.Out -match 'CouldNotAutoloadMatchingModule' -and $r.Out -notmatch '(?m)^reached') 'the stand-in does what 7''s folders do: a plain PowerShell line below it cannot use Write-Host'
+$stubWorker = "Write-Host '[WORKER-RAN]'`r`nif (Test-Path -LiteralPath `$env:WINDIR) { Write-Host '[CMDLETS-WORK]' }`r`nif (`$env:AMF_MARK) { Set-Content -LiteralPath `$env:AMF_MARK -Value 'ran' }`r`nexit 0`r`n"
+function New-Below7([string]$name, [string]$fltmc, [bool]$relaunch) {
+    $dir = Join-Path $scratch $name
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $t = $src.Replace('fltmc >nul 2>&1', $fltmc).Replace('pause', 'echo [PAUSE-REACHED]')
+    if ($relaunch) { $t = $t.Replace('-Verb RunAs', '-Wait -WindowStyle Hidden') }
+    # every substitution must apply, or the case would ask for elevation or wait for a key
+    if ($t.Contains('fltmc >nul') -or $t.Contains('-Verb RunAs') -ne (-not $relaunch) -or ([regex]::Matches($t, "`r`npause`r`n")).Count -ne 0) { throw "stub substitution did not apply ($name)" }
+    [IO.File]::WriteAllText((Join-Path $dir 'Fix-AudioMixer.cmd'), $t, $ascii)
+    [IO.File]::WriteAllText((Join-Path $dir 'Fix-AudioMixer.ps1'), $stubWorker, $ascii)
+    Join-Path $dir 'Fix-AudioMixer.cmd'
+}
+$r = Invoke-Child $env:ComSpec ('/d /c ' + (Q (New-Below7 'below7-elevated' 'cmd /c exit 0' $false))) $standIn
+# at the start of a line: an error would quote the stub's own lines, markers and all
+Assert ($r.Code -eq 0 -and $r.Out -match '(?m)^\[WORKER-RAN\]' -and $r.Out -match '(?m)^\[CMDLETS-WORK\]' -and $r.Out -match 'no failures reported' -and $r.Out -notmatch 'CouldNotAutoloadMatchingModule') ('already elevated: the script runs, and its cmdlets work (exit {0})' -f $r.Code)
+$mark = Join-Path $scratch 'below7-mark.txt'
+$vars = @{} + $standIn; $vars['AMF_MARK'] = $mark
+$r = Invoke-Child $env:ComSpec ('/d /c ' + (Q (New-Below7 'below7-relaunch' 'cmd /c exit 1' $true))) $vars
+Assert ($r.Code -eq 0 -and $r.Out -notmatch 'declined or failed') ('not elevated: the relaunch is started, and nothing is called "declined" (exit {0})' -f $r.Code)
+Assert ((Test-Path -LiteralPath $mark) -and (Get-Content -LiteralPath $mark -Raw).Trim() -eq 'ran') '... and the relaunched copy ran the script to its end'
+
 Write-Host '  -- the elevated relaunch, from folders with awkward names --'
 $psRun = $psLine.Replace('-Verb RunAs', '-Wait -WindowStyle Hidden')
 Assert ($psRun -ne $psLine) 'swapped -Verb RunAs for -Wait'
