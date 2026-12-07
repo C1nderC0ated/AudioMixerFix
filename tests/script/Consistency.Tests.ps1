@@ -66,6 +66,20 @@ Assert ($fallback -ne '') ('read the fallback folder from Ensure-BackupDir (%LOC
 Assert ($help.Contains('%LOCALAPPDATA%\' + $fallback)) 'the help block names it'
 Assert ($readme.Contains('%LOCALAPPDATA%\' + $fallback)) 'the README names it'
 
+Write-Host '  -- what has no backup file: the help and the README, in three places --'
+# The help block, the README's section on the script and its list of how to revert each say
+# which changes leave no copy in the backups folder. The revert list said "Two changes" where
+# the other two said "Three" - it had left the store's label out. A count is a copy as well.
+$noCopy = @(($help + "`n" + $readme) -split "`r?`n" | Where-Object { $_ -match 'have no (backup|copy) file' })
+Assert ($noCopy.Count -eq 3) ('found the three places: the help block, the README''s section on the script, its revert list ({0})' -f $noCopy.Count)
+$said = @($noCopy | ForEach-Object { [regex]::Match($_, '(\w+) (?:things|settings|changes) have no (?:backup|copy) file').Groups[1].Value })
+Show 'they count' $said
+Assert ($said.Count -eq 3 -and @($said | Sort-Object -Unique).Count -eq 1) 'all three give the same count (the revert list said Two, the others Three)'
+$named = @($noCopy | Where-Object { $_ -match 'service' -and $_ -match 'Bluetooth' -and $_ -match 'security label' })
+Assert ($named.Count -eq 3) ('and each names the same three: a service''s start mode, the Bluetooth value, the store''s security label ({0} of 3)' -f $named.Count)
+# two of the three are reported with what they were: those are the two lines that print it
+Assert (([regex]::Matches($code, '\(it was \{1\}\)')).Count -eq 2) 'the script prints what a setting was in exactly two [OK] lines - the service''s start mode and the Bluetooth value'
+
 Write-Host '  -- file paths are literal ([ and ] are wildcards to -Path) --'
 Assert (([regex]::Matches($code, 'Test-Path -LiteralPath \$bk\b')).Count -eq 4) 'the four backup checks use Test-Path -LiteralPath'
 Assert (([regex]::Matches($code, 'Get-Item -LiteralPath \$bk\b')).Count -eq 4) '... and Get-Item -LiteralPath'
