@@ -138,7 +138,7 @@ Assert ($cs.Contains('return targetPadFrames / 48 + 10;')) 'latency is still rep
 $claims = @(
     ('a real {0} ms buffer' -f ($pad / 48)),
     ('~{0} ms extra latency' -f ($pad / 48 + 10)),
-    ('by {0} ms per audible dropout, up to ~{1} ms' -f ($step / 48), ($cap / 48 + 10)),
+    ('by {0} ms per audible dropout, up to {1} ms (about {2} ms of delay)' -f ($step / 48), ($cap / 48), ($cap / 48 + 10)),
     ('**{0}%**' -f [math]::Round($duck * 100)),
     ('(100-{0}%)' -f [math]::Round($maxb * 100)),
     ('({0}-{1}, default ~{2})' -f $pmin, $pmax, ($pad / 48)),

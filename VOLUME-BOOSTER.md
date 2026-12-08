@@ -3,8 +3,9 @@
 A small optional tool that makes chosen applications louder than the Windows
 maximum - up to 500% - while every other app stays untouched (unless you opt
 into boosting all audio). It lives in the `VolumeBooster\` subfolder and
-changes nothing on the system: no drivers, no services, no admin rights, no
-installation. If you never run it, it does nothing.
+installs nothing on the system: no drivers, no services, no admin rights, no
+setup. The few small files it writes are in the table below. If you never run
+it, it does nothing.
 
 ![The booster window](VolumeBooster/booster-window.png)
 
@@ -59,7 +60,7 @@ and plays the louder copy to your default output.
 One quirk discovered while building this (verified on this machine, build
 26100.9168): the captured stream already has the app's mixer volume applied, so
 simply muting the original would also silence the capture. Instead the booster
-holds each target's mixer slider at **4%** (a whisper, ~30 dB below the boosted
+holds each target's mixer slider at **4%** (a whisper, 28 dB or more below the boosted
 copy) and multiplies the captured signal by `boost / 0.04`. That is why, while
 a boost is active:
 
@@ -67,7 +68,7 @@ a boost is active:
 - with **Boost all audio**, every other slider (including System sounds) sits at 4% the same way;
 - **mute is never touched.** An app you muted stays muted - and silent - while boosted, and is still muted afterwards. If you meant to boost it, unmute it in the mixer (the status line tells you when a chosen app is muted);
 - a new entry `AppVolumeBooster` appears in the mixer - that is the boosted copy (leave it at 100%). Windows does not remember this entry: it starts at 100% every time and leaves nothing behind in the volume store;
-- audio arrives with ~60 ms extra latency (fine for music/video/games; noticeable in rhythm games). That is a real 50 ms buffer, filled before the boosted copy starts, so a hiccup of up to ~50 ms passes without a sound. If the machine is busier than that - e.g. a demanding game - the booster grows the buffer by 20 ms per audible dropout, up to ~160 ms, instead of continuing to glitch. The glitch counter counts exactly those dropouts: one per gap, however long it lasts. The status line shows the current latency (*Delay about 60 ms*) and the number of dropouts so far. After 90 seconds without a dropout it comes back down by 20 ms, and so on, step by step, to ~60 ms;
+- audio arrives with ~60 ms extra latency (fine for music/video/games; noticeable in rhythm games). That is a real 50 ms buffer, filled before the boosted copy starts, so a hiccup of up to ~50 ms passes without a sound. If the machine is busier than that - e.g. a demanding game - the booster grows the buffer by 20 ms per audible dropout, up to 150 ms (about 160 ms of delay), instead of continuing to glitch. The glitch counter counts exactly those dropouts: one per gap, however long it lasts. The status line shows the current latency (*Delay about 60 ms*) and the number of dropouts so far. After 90 seconds without a dropout it comes back down by 20 ms, and so on, step by step, to ~60 ms;
 - a soft limiter rounds off peaks above 95% full scale, so high boost on already-loud material compresses rather than crackles. At 500% that kicks in earlier. Mixing two loud apps can hit the limiter sooner than one app would. If the result sounds squashed, the source is already near maximum - there is nothing left to boost cleanly.
 - the slider's zones come from the sound itself. While it boosts one app (or all audio), the booster keeps a tally of how large that app's samples are - as captured, before the boost, over the last 16 seconds, silence left out - and so knows for every slider position how much of the sound the limiter would round off. The amber zone begins where that is 0.5% of the sound, the red one where it is 5%. Both shares are a choice, not a measurement of what an ear notices: nothing was listened to. The tally sorts sizes into classes about 3% wide, and the line rounds its figure down to the ten (*about 220%*), so neither is exact. With more than one thing boosted at once - two apps, or an app and system sounds - there are no zones: what goes out then is their sum, rounded off once more after the mix, and no single app's sound says what the sum does.
 
@@ -264,7 +265,7 @@ multiplied by `boost / 0.04`. The result was constant heavy distortion at any sl
 including 100%. **Boost all audio was never affected**, because it returns true before reaching
 the system-sounds test - which is exactly why one mode sounded fine and the other did not.
 
-Confirmed by sampling the live mixer volumes at 50 ms for 10 s during a real browser boost: the
+Confirmed by sampling the live mixer volumes for 10 s, with a 50 ms pause after each sample, during a real browser boost: the
 browser session read 1.000 in all 164 samples, with zero transitions. With `[PreserveSig]` added,
 the same probe reports the browser and Discord as *not* system sounds and the real pid-0 session
 as system sounds, ducking resumes, and the boost sounds clean again.

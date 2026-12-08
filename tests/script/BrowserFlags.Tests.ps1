@@ -113,6 +113,75 @@ Write-Host ('     ' + ($global:Reports | Where-Object { $_ -match 'FAIL|WARN' } 
 Assert ((Count-Reports '`[FAIL`]*not changed, because its backup could not be written*') -eq 1 -and (Count-Reports '`[WARN`]*') -eq 0 -and (Count-Reports '`[OK`] Added flags*') -eq 0) 'a [FAIL] for that shortcut (it was a [WARN], and the run ended with exit code 0)'
 Assert ($after -ceq '--incognito') 'and the shortcut is left exactly as it was'
 
+Write-Host '  -- the shortcut cannot be saved --'
+# A read-only shortcut: Save() fails. That fell into the step's general catch as well - a
+# [WARN] "Could not process" and exit code 0 - although it is a browser's shortcut that lacks
+# the flags and goes on lacking them.
+$s = $w.CreateShortcut("$tmp\Thorium.lnk"); $s.Arguments = '--incognito'; $s.Save()
+# run without admin rights on purpose: the sentence about all users is about where the
+# shortcut is, and this one is in a folder of its own
+$Elevated = $false
+(Get-Item -LiteralPath "$tmp\Thorium.lnk").IsReadOnly = $true
+Reset-Log
+try { Fix-Browsers } finally { (Get-Item -LiteralPath "$tmp\Thorium.lnk").IsReadOnly = $false }
+$after = $w.CreateShortcut("$tmp\Thorium.lnk").Arguments
+Write-Host ('     ' + ($global:Reports | Where-Object { $_ -match 'FAIL|WARN' } | Select-Object -First 1))
+Assert ((Count-Reports '`[FAIL`]*not changed - the shortcut could not be saved (*). A browser started from it will not have the fix.') -eq 1 -and (Count-Reports '`[WARN`]*') -eq 0 -and (Count-Reports '`[OK`] Added flags*') -eq 0) 'a [FAIL] for that shortcut (it was a [WARN] "Could not process", and the run ended with exit code 0)'
+Assert ((Count-Reports '*shared by all users*') -eq 0) 'nothing is said about all users: this one is in a folder of its own'
+Assert ($after -ceq '--incognito') 'and the shortcut is left exactly as it was'
+
+Write-Host '  -- ... a shortcut shared by all users, in a window without admin rights --'
+# %ProgramData% is pointed at a scratch folder for this process, so that the throwaway
+# shortcut sits where the all-users Start Menu is. No real shortcut is looked at: the list
+# of shortcuts stays a stub.
+$all = [IO.Path]::GetFullPath((New-TestScratch 'allusers'))
+$sharedDir = Join-Path $all 'Microsoft\Windows\Start Menu\Programs'
+New-Item -ItemType Directory -Force -Path $sharedDir | Out-Null
+$sharedLnk = Join-Path $sharedDir 'Thorium.lnk'
+Copy-Item -LiteralPath "$tmp\Thorium.lnk" -Destination $sharedLnk
+function Get-Shortcuts { Get-ChildItem -LiteralPath $sharedDir -Filter *.lnk }
+$savedP = $env:ProgramData
+try {
+    $env:ProgramData = $all
+    (Get-Item -LiteralPath $sharedLnk).IsReadOnly = $true
+    $Elevated = $false
+    Reset-Log; Fix-Browsers
+    Write-Host ('     ' + ($global:Reports | Where-Object { $_ -match 'FAIL|WARN' } | Select-Object -First 1))
+    Assert ((Count-Reports '`[WARN`]*not changed - it is shared by all users, and this window has no admin rights (*). A browser started from it will not have the fix.') -eq 1 -and (Count-Reports '`[FAIL`]*') -eq 0) 'a [WARN] that says why - shared by all users, no admin rights in this window: no failure of this run, like a service it may not change'
+    Assert ((Count-Reports '*elevated*') -eq 0) 'it does not send the reader to an elevated window (on a standard account that one is another account''s, where this step is skipped)'
+    $Elevated = $true
+    Reset-Log; Fix-Browsers
+    Assert ((Count-Reports '`[FAIL`]*could not be saved (*). A browser started from it will not have the fix.') -eq 1 -and (Count-Reports '*shared by all users*') -eq 0 -and (Count-Reports '`[WARN`]*') -eq 0) 'with admin rights the same shortcut is a [FAIL]: there the save should have worked'
+    # -Revert on a shortcut that has the flags and cannot be saved: it keeps them
+    (Get-Item -LiteralPath $sharedLnk).IsReadOnly = $false
+    $s = $w.CreateShortcut($sharedLnk); $s.Arguments = "--incognito $ours"; $s.Save()
+    (Get-Item -LiteralPath $sharedLnk).IsReadOnly = $true
+    $Revert = $true
+    Reset-Log; Fix-Browsers
+    Assert ((Count-Reports '`[FAIL`]*could not be saved (*). It still has the flags.') -eq 1 -and (Count-Reports '*will not have the fix*') -eq 0) '-Revert says what is true there: the shortcut still has the flags'
+} finally {
+    $Revert = $false
+    $env:ProgramData = $savedP
+    (Get-Item -LiteralPath $sharedLnk).IsReadOnly = $false
+}
+function Get-Shortcuts { Get-ChildItem -LiteralPath $tmp -Filter *.lnk }
+
+Write-Host '  -- ... and with %ProgramData% not set at all --'
+# Where the shortcut is can then not be worked out. The [FAIL] has to come all the same:
+# worked out with Join-Path, the missing variable threw the line away, and the shortcut was
+# back at the old [WARN] "Could not process".
+$savedP = $env:ProgramData
+try {
+    $env:ProgramData = $null
+    (Get-Item -LiteralPath "$tmp\Thorium.lnk").IsReadOnly = $true
+    $Elevated = $false
+    Reset-Log; Fix-Browsers
+    Assert ((Count-Reports '`[FAIL`]*could not be saved (*). A browser started from it will not have the fix.') -eq 1 -and (Count-Reports '`[WARN`]*') -eq 0) 'the [FAIL] is printed all the same, without the sentence about all users'
+} finally {
+    $env:ProgramData = $savedP
+    (Get-Item -LiteralPath "$tmp\Thorium.lnk").IsReadOnly = $false
+}
+
 Write-Host '  -- where shortcuts are looked for --'
 # The step above ran on a stub list. This is the real Get-Shortcuts, with %APPDATA% and
 # %ProgramData% pointed at a scratch "profile" (the two Desktop folders cannot be pointed

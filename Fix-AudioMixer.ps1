@@ -22,13 +22,13 @@ variant: HKCU\Software\Microsoft\Multimedia\Audio\PolicyConfig\PropertyStore
 You can run this script multiple times without issue. It backs up what it edits or removes - the saved volumes, BleachBit's settings, shortcuts, endpoint keys - in a "backups" folder next to the script itself - or, when that folder cannot be written, in %LOCALAPPDATA%\AudioMixerFix\backups (the run says so). Three things have no backup file: a service's start mode and the Bluetooth value (the run prints what each was before it changes it), and the store's security label (the Low label is the one Windows itself uses; there is nothing to put back).
 The script is compatible with different regional settings, as it only uses SIDs, service names, and registry values, and never processes localized command output.
 
-USAGE (run in an elevated PowerShell window, or double-click Fix-AudioMixer.cmd):
+USAGE (run in an elevated PowerShell window, or double-click Fix-AudioMixer.cmd; -Status also runs without admin rights, and on a standard account the default fix is run from an ordinary window - see the README):
 `.\Fix-AudioMixer.ps1` Applies core fixes (this is the default behavior).
 `.\Fix-AudioMixer.ps1 -CheckOnly` Reports problems without making any changes.
 `.\Fix-AudioMixer.ps1 -Status` Provides a complete diagnostic report on the store, Bluetooth, APOs, and endpoints.
 `.\Fix-AudioMixer.ps1 -Revert` Removes the two audio flags from the browser shortcuts (whoever put them there).
 `.\Fix-AudioMixer.ps1 -RebuildStore` OPT-IN: Deletes the volume store and restarts the audio service, letting Windows rebuild it from scratch. (WARNING: Any running applications will have their volumes reset to 100%).
-`.\Fix-AudioMixer.ps1 -CleanGhostEndpoints` OPT-IN: Removes "ghost" audio endpoints that are marked as NOTPRESENT. (This process takes ownership of the keys and creates a backup first).
+`.\Fix-AudioMixer.ps1 -CleanGhostEndpoints` OPT-IN: Removes "ghost" audio endpoints that are marked as NOTPRESENT. (This process creates a backup first and takes ownership of the keys; an entry it cannot remove gets its owner and permissions back, or the run says that it could not).
 `.\Fix-AudioMixer.ps1 -DisableEnhancements` OPT-IN: Turns off Audio Enhancements (sets Disable_SysFx=1) for every active output device.
 `.\Fix-AudioMixer.ps1 -EnableEnhancements` OPT-IN: Turns Audio Enhancements back on (Disable_SysFx=0) for every active output device - the undo of the switch above.
 `.\Fix-AudioMixer.ps1 -DisableBtAbsoluteVolume` OPT-IN: Disables Bluetooth absolute volume. (Requires a system reboot; affects only Bluetooth devices).
@@ -319,7 +319,17 @@ public static class RegLabel {
 '@
 }
 
-# ---- registry ownership+delete helper (MMDevices keys are TrustedInstaller-owned) --
+# ---- registry ownership+delete helper --------------------------------------
+# Windows lets an administrator read an endpoint's keys under MMDevices and set values in
+# them, but not delete them (on build 26100 they belong to SYSTEM, with an inherited
+# permission list). To delete one, Delete first makes Administrators the owner of every key
+# of the entry and gives them full control (Grant) - after recording what each key's owner
+# and list were. If the removal then fails, PutBack writes both back on every key that is
+# still there and was changed; a failed removal used to leave the entry taken over. A key
+# the take-over could change nothing on is as it was and is left alone. One thing about
+# the write is not obvious: Windows keeps a list's "auto-inherited" flag only when the
+# descriptor asks for it (SE_DACL_AUTO_INHERIT_REQ), so PutBack adds that bit where the
+# flag was set.
 # Compiled ON DEMAND (~0.6 s): only -CleanGhostEndpoints ever needs this one.
 function Initialize-RegDel {
     if ('RegDel' -as [type]) { return }
@@ -338,18 +348,31 @@ public static class RegDel {
   [DllImport("advapi32.dll", SetLastError=true)] static extern int RegCloseKey(IntPtr h);
   [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern int RegEnumKeyEx(IntPtr h, int i, StringBuilder n, ref int cch, IntPtr r, StringBuilder c, IntPtr cc, IntPtr ft);
   [DllImport("advapi32.dll", SetLastError=true)] static extern int RegSetKeySecurity(IntPtr h, int si, byte[] sd);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern int RegGetKeySecurity(IntPtr h, int si, byte[] sd, ref int cb);
   [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern int RegDeleteTree(IntPtr h, string s);
   [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string s, int rev, out IntPtr psd, out int sz);
   [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr p);
   static readonly IntPtr HKLM = new IntPtr(unchecked((int)0x80000002));
   const int WRITE_OWNER=0x00080000, WRITE_DAC=0x00040000, READ_CONTROL=0x00020000, KEY_ENUM=0x0008;
   static byte[] _owner, _dacl;
+  // every key of the entry Grant went through since the last Delete, top first: its owner
+  // and permission list as they were before (null: they could not be read), and whether
+  // Grant changed anything on it
+  class Rec { public string Sub; public byte[] Sd; public bool Changed; }
+  static readonly List<Rec> _was = new List<Rec>();
   static byte[] Sd(string sddl){ IntPtr p; int sz; if(!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl,1,out p,out sz)) return null; byte[] b=new byte[sz]; Marshal.Copy(p,b,0,sz); LocalFree(p); return b; }
   static void EnablePriv(string n){ IntPtr t; if(!OpenProcessToken(GetCurrentProcess(),0x28,out t)) return; long l; if(!LookupPrivilegeValue(null,n,out l)) return; TP tp; tp.Count=1; tp.Luid=l; tp.Attr=2; AdjustTokenPrivileges(t,false,ref tp,0,IntPtr.Zero,IntPtr.Zero); }
+  static byte[] Was(string sub){
+    IntPtr h; if(RegOpenKeyEx(HKLM,sub,0,READ_CONTROL,out h)!=0) return null;
+    int cb=0; byte[] b=null;
+    if(RegGetKeySecurity(h,5,null,ref cb)==122 && cb>0){ b=new byte[cb]; if(RegGetKeySecurity(h,5,b,ref cb)!=0) b=null; }
+    RegCloseKey(h); return b;
+  }
   static void Grant(string sub){
+    Rec r=new Rec(); r.Sub=sub; r.Sd=Was(sub); _was.Add(r);
     IntPtr h;
-    if(RegOpenKeyEx(HKLM,sub,0,WRITE_OWNER,out h)==0){ RegSetKeySecurity(h,1,_owner); RegCloseKey(h); }
-    if(RegOpenKeyEx(HKLM,sub,0,WRITE_DAC|READ_CONTROL,out h)==0){ RegSetKeySecurity(h,4,_dacl); RegCloseKey(h); }
+    if(RegOpenKeyEx(HKLM,sub,0,WRITE_OWNER,out h)==0){ if(RegSetKeySecurity(h,1,_owner)==0) r.Changed=true; RegCloseKey(h); }
+    if(RegOpenKeyEx(HKLM,sub,0,WRITE_DAC|READ_CONTROL,out h)==0){ if(RegSetKeySecurity(h,4,_dacl)==0) r.Changed=true; RegCloseKey(h); }
     if(RegOpenKeyEx(HKLM,sub,0,KEY_ENUM|READ_CONTROL,out h)==0){
       List<string> kids=new List<string>(); int i=0;
       while(true){ StringBuilder nm=new StringBuilder(512); int cch=512; if(RegEnumKeyEx(h,i,nm,ref cch,IntPtr.Zero,null,IntPtr.Zero,IntPtr.Zero)!=0) break; kids.Add(nm.ToString()); i++; }
@@ -357,12 +380,41 @@ public static class RegDel {
       foreach(string k in kids) Grant(sub+"\\"+k);
     }
   }
-  public static string Delete(string sub){
+  static bool Ready(){
     if(_owner==null){ EnablePriv("SeTakeOwnershipPrivilege"); EnablePriv("SeRestorePrivilege"); EnablePriv("SeBackupPrivilege"); _owner=Sd("O:BA"); _dacl=Sd("D:(A;OICI;KA;;;BA)(A;OICI;KA;;;SY)"); }
-    if(_owner==null||_dacl==null) return "sddl-init-failed";
+    return _owner!=null&&_dacl!=null;
+  }
+  public static string Delete(string sub){
+    _was.Clear();
+    if(!Ready()) return "sddl-init-failed";
     Grant(sub);
     int rc=RegDeleteTree(HKLM,sub);
     return rc==0 ? "OK" : "delete-err:"+rc;
+  }
+  // After a removal that failed: every key Grant changed that is still there gets its
+  // permission list and its owner back as they were, the deepest key first. A key Grant
+  // could change nothing on is as it was: it is left alone (the write would be refused
+  // there) and is no failure. "OK", or the number of keys that could not be put back - one
+  // whose owner and list could not be read beforehand counts as such. Byte 3 of a
+  // descriptor is the high half of its control word: 0x04 there is "the list is
+  // auto-inherited", 0x01 asks Windows to keep that flag.
+  public static string PutBack(){
+    int bad=0;
+    for(int i=_was.Count-1;i>=0;i--){
+      Rec r=_was[i];
+      if(!r.Changed) continue;
+      IntPtr h; int rc=RegOpenKeyEx(HKLM,r.Sub,0,WRITE_DAC|WRITE_OWNER,out h);
+      if(rc==2||rc==3) continue;
+      if(rc!=0){ bad++; continue; }
+      if(r.Sd==null){ bad++; RegCloseKey(h); continue; }
+      byte[] list=r.Sd;
+      if((r.Sd[3]&0x04)!=0){ list=(byte[])r.Sd.Clone(); list[3]|=0x01; }
+      int a=RegSetKeySecurity(h,4,list), o=RegSetKeySecurity(h,1,r.Sd);
+      RegCloseKey(h);
+      if(a!=0||o!=0) bad++;
+    }
+    _was.Clear();
+    return bad==0 ? "OK" : bad.ToString();
   }
 }
 '@
@@ -929,7 +981,7 @@ function Clean-GhostEndpoints {
     # Only now, after the preview (which just reads and used to be refused in an ordinary
     # window). The launcher applies the main fixes only and passes no switches on, so it is
     # this command that has to be run elevated - the message used to point at the launcher.
-    if (-not $Elevated) { Report FAIL 'Requires admin - these keys are TrustedInstaller-owned. Re-run this command from an elevated PowerShell window.'; return }
+    if (-not $Elevated) { Report FAIL 'Requires admin - these keys belong to Windows, and only an administrator can take them over. Re-run this command from an elevated PowerShell window.'; return }
     Initialize-RegDel
     Ensure-BackupDir
     $bk = Join-Path $BackupDir ('MMDevices-Audio.' + (Stamp) + '.reg')
@@ -953,7 +1005,19 @@ function Clean-GhostEndpoints {
         foreach ($t in $targets) {
             $st = (Get-ItemProperty $t.PS -Name DeviceState -ErrorAction SilentlyContinue).DeviceState
             if (([int]$st -band 0xF) -ne 4) { Report WARN ("skip (state changed): {0}" -f $t.Name); continue }
-            $r = [RegDel]::Delete($t.Sub)
+            # Deleting takes the entry over first: Administrators become the owner of each of
+            # its keys and get full control (Windows lets them read these keys, not delete
+            # them). Whatever is still there afterwards gets its owner and its permissions back
+            # as they were - a removal that failed used to leave both changed, and said so.
+            $r = $null
+            try { $r = [RegDel]::Delete($t.Sub) }
+            catch {
+                # not expected to throw; if it does, the entry is not left taken over either
+                $err = $_
+                $left = try { [RegDel]::PutBack() } catch { 'some' }
+                if ($left -ne 'OK') { Report FAIL ("{0}: its owner and permissions were changed in the attempt and could not be put back on {1} of its keys" -f $t.Name, $left) }
+                throw $err
+            }
             # Fallback if an empty key remained. The Test-Path below decides the outcome, so
             # reg.exe's own error text is dropped - with the preference lowered for this one
             # call: under 'Stop', Windows PowerShell 5.1 turns a REDIRECTED stderr line of a
@@ -961,7 +1025,11 @@ function Clean-GhostEndpoints {
             # have ended the step right here, with both audio services still stopped.
             if (Test-Path $t.PS) { & { $ErrorActionPreference = 'Continue'; & reg.exe delete $t.Reg /f 2>$null | Out-Null } }
             if (-not (Test-Path $t.PS)) { $done++; Report OK ("removed: [{0}] {1}" -f $t.Flow, $t.Name) }
-            else { Report WARN ("could not remove {0} ({1}); its owner and permissions were changed in the attempt and are not put back" -f $t.Name, $r) }
+            else {
+                $left = try { [RegDel]::PutBack() } catch { 'some' }
+                if ($left -eq 'OK') { Report WARN ("could not remove {0} ({1}); what is left of it has its owner and permissions back as they were" -f $t.Name, $r) }
+                else { Report FAIL ("could not remove {0} ({1}); its owner and permissions were changed in the attempt and could not be put back on {2} of its keys" -f $t.Name, $r, $left) }
+            }
         }
     } finally {
         # Each restart is checked. These used to run with -ErrorAction SilentlyContinue and the
@@ -1094,9 +1162,33 @@ function Fix-Browsers {
             # nothing, and therefore fixed no shortcut, ended with exit 0 and "no failures".
             try { Ensure-BackupDir; Backup-Shortcut $lnk | Out-Null }
             catch { Report FAIL ("{0}: not changed, because its backup could not be written: {1}" -f $lnk.FullName, $_.Exception.Message); continue }
-            $sc.Arguments = $want
-            $sc.Save()
-            $now = ([string]$wsh.CreateShortcut($lnk.FullName).Arguments).Trim()
+            # A browser's shortcut that needs the change and cannot be saved is a [FAIL] as
+            # well: it lacks the flags, and it still does. Left to the catch at the end it was
+            # a [WARN] ("Could not process"), and a run that fixed nothing ended with exit code
+            # 0. One cause is no failure of the run and stays a [WARN], with a line of its
+            # own: a shortcut shared by all users, in a window without admin rights - like a
+            # service such a window may not change. The run has said at its start that it is
+            # not elevated, and the README's way for a standard account is exactly such a
+            # window: as a [FAIL] this would end that run with exit code 1 every time. The
+            # line states the cause as a fact and does not send the reader to an elevated
+            # window: on a standard account that window is another account's, and there this
+            # step is skipped.
+            try { $sc.Arguments = $want; $sc.Save() }
+            catch {
+                $msg = $_.Exception.Message.Trim().TrimEnd('.')
+                $shared = $false
+                try {
+                    foreach ($d in @([Environment]::GetFolderPath('CommonDesktopDirectory'), [IO.Path]::Combine([string]$env:ProgramData, 'Microsoft\Windows\Start Menu\Programs'))) {
+                        if ($d -and $lnk.FullName.StartsWith($d.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { $shared = $true }
+                    }
+                } catch { }   # whatever goes wrong in here, the [FAIL] below is still printed
+                $then = if ($Revert) { 'It still has the flags.' } else { 'A browser started from it will not have the fix.' }
+                if ($shared -and -not $Elevated) { Report WARN ("{0}: not changed - it is shared by all users, and this window has no admin rights ({1}). {2}" -f $lnk.FullName, $msg, $then) }
+                else { Report FAIL ("{0}: not changed - the shortcut could not be saved ({1}). {2}" -f $lnk.FullName, $msg, $then) }
+                continue
+            }
+            $now = $null
+            try { $now = ([string]$wsh.CreateShortcut($lnk.FullName).Arguments).Trim() } catch { }
             if ($now -cne $want) {
                 Report FAIL ("{0}: the shortcut was saved, but its arguments do not read back as written - check it (a backup is in the backups folder)." -f $lnk.FullName)
                 continue

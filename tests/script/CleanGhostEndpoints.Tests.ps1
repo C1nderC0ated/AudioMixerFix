@@ -30,7 +30,9 @@ Assert (([regex]::Matches($fake, [regex]::Escape($root))).Count -eq 2) 'both dev
 . ([scriptblock]::Create($fake))
 # RegDel stub: "ok" removes nothing (so the fake ghost survives and every run ends in the
 # "removed none" branch), "fail" returns an error, "throw" fails in a way nobody anticipated
-Add-Type -TypeDefinition 'public static class RegDel { public static string Mode = "ok"; public static int Calls; public static string Delete(string s) { Calls++; if (Mode == "throw") throw new System.InvalidOperationException("stub: unexpected failure in RegDel"); if (Mode == "fail") return "delete-err:5"; return "OK"; } }'
+# PutBack is counted, and says "OK" or - as the real one does - how many keys it could not
+# put back; with BackThrows it fails in a way nobody anticipated
+Add-Type -TypeDefinition 'public static class RegDel { public static string Mode = "ok"; public static int Calls; public static int PutBacks; public static string Left = "OK"; public static bool BackThrows; public static string Delete(string s) { Calls++; if (Mode == "throw") throw new System.InvalidOperationException("stub: unexpected failure in RegDel"); if (Mode == "fail") return "delete-err:5"; return "OK"; } public static string PutBack() { PutBacks++; if (BackThrows) throw new System.InvalidOperationException("stub: PutBack failed"); return Left; } }'
 function reg.exe { $global:Calls.Add('reg.exe ' + ($args -join ' ')); if ($args[0] -eq 'export') { Set-Content -LiteralPath $args[2] -Value 'x' }; $global:LASTEXITCODE = 0 }
 function Run-Step([string[]]$FailStart = @()) {
     if (-not (Test-Path "$root\Render\{ghost}")) { New-Ghost }
@@ -51,6 +53,23 @@ Assert ((Summary) -match 'audio services restarted') 'the normal case still says
 Assert (($global:Calls.IndexOf('Start-Service FakeVendorAudio')) -gt ($global:Calls.IndexOf('Start-Service Audiosrv')) -and $global:Calls -notcontains 'Start-Service FakeIdle') 'the service that depends on Audiosrv and was running is started again too (it used to stay down until a reboot)'
 Assert ((Count-Reports '`[INFO`] A removed device that is connected again gets a fresh entry*cannot simply be imported again*') -eq 1 -and (Count-Reports '*To restore, import*') -eq 0) 'the closing line no longer promises a restore by .reg import (administrators cannot create keys there)'
 
+Write-Host '  -- a removal that fails: the entry''s owner and permissions are put back --'
+# The removal takes the entry over (Administrators as owner, full control). When it then
+# failed, that was how the entry stayed, and the line said so. What PutBack really does to
+# a key is GhostKeySecurity's subject; here it is the step's side: it asks, and it reports.
+[RegDel]::Mode = 'fail'; [RegDel]::PutBacks = 0; [RegDel]::Left = 'OK'
+Run-Step
+Assert ([RegDel]::PutBacks -eq 1) 'the entry that could not be removed is handed to PutBack, once'
+Assert ((Count-Reports '`[WARN`] could not remove*delete-err:5*what is left of it has its owner and permissions back as they were') -eq 1 -and (Count-Reports '*are not put back*') -eq 0) 'the line says they are back (it said "changed in the attempt and are not put back")'
+[RegDel]::Left = '2'
+Run-Step
+Assert ((Count-Reports '`[FAIL`] could not remove*delete-err:5*could not be put back on 2 of its keys') -eq 1 -and (Count-Reports '`[WARN`] could not remove*') -eq 0) 'where that does not work it is a [FAIL] that says on how many keys'
+[RegDel]::Left = 'OK'; [RegDel]::BackThrows = $true
+Run-Step
+Assert ($null -eq $script:threw -and (Count-Reports '`[FAIL`] could not remove*delete-err:5*could not be put back on some of its keys') -eq 1) 'and when PutBack itself fails, the step goes on and says "on some of its keys"'
+Assert ((Summary) -match 'audio services restarted') '... and still reaches its summary'
+[RegDel]::BackThrows = $false; [RegDel]::Mode = 'ok'
+
 Write-Host '  -- a ghost the user had disabled before it went away (DeviceState 0x10000004) --'
 New-Item -Path "$root\Render\{ghost2}\Properties" -Force | Out-Null
 New-ItemProperty -Path "$root\Render\{ghost2}" -Name DeviceState -Value 0x10000004 -PropertyType DWord -Force | Out-Null
@@ -68,11 +87,20 @@ Assert ((Count-Reports '`[FAIL`] Requires admin*Re-run this command from an elev
 $Elevated = $true
 
 Write-Host '  -- a removal fails in a way nobody anticipated (RegDel throws) --'
-[RegDel]::Mode = 'throw'
+[RegDel]::Mode = 'throw'; [RegDel]::PutBacks = 0
 Run-Step
 Assert ($null -ne $script:threw) ('the step did stop there ({0})' -f $script:threw)
+Assert ($script:threw -match 'stub: unexpected failure in RegDel' -and [RegDel]::PutBacks -eq 1) 'with the error it was stopped by - and the entry was handed to PutBack first'
 Assert (($global:Calls.IndexOf('Start-Service AudioEndpointBuilder')) -gt ($global:Calls.IndexOf('Stop-Service AudioEndpointBuilder'))) 'AudioEndpointBuilder was started again anyway'
 Assert ($global:Calls -contains 'Start-Service Audiosrv') '... and Audiosrv, which was running before'
+
+[RegDel]::Left = '2'
+Run-Step
+Assert ($script:threw -match 'stub: unexpected failure in RegDel' -and (Count-Reports '`[FAIL`]*its owner and permissions were changed in the attempt and could not be put back on 2 of its keys') -eq 1) 'a put-back that does not work there gets a [FAIL] line of its own, and the step still stops with the first error'
+[RegDel]::Left = 'OK'; [RegDel]::BackThrows = $true
+Run-Step
+Assert ($script:threw -match 'stub: unexpected failure in RegDel' -and (Count-Reports '`[FAIL`]*could not be put back on some of its keys') -eq 1) '... also when PutBack fails as well: "on some of its keys", and still the first error'
+[RegDel]::BackThrows = $false
 
 Write-Host '  -- the fallback delete fails and reg.exe writes an error line (a real process) --'
 # Windows PowerShell 5.1 under $ErrorActionPreference = 'Stop' turns a REDIRECTED stderr
